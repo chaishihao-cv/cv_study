@@ -135,12 +135,12 @@ def train_one_epoch(model, loader, crit, opt):
     for x, y in loader:
         x, y = x.to(dev), y.to(dev)
         # TODO 空5：五步顺序 —— 清梯度、前向、算 loss、反向、更新参数
-        #   1) opt.zero_grad()
-        #   2) out  = model(x)
-        #   3) loss = crit(out, y)
-        #   4) loss.backward()
-        #   5) opt.step()
-        raise NotImplementedError("任务 4：把上面五步写进循环，然后删掉这一行")
+        opt.zero_grad()
+        out  = model(x)
+        loss = crit(out, y)
+        loss.backward()
+        opt.step()
+        
 
         loss_sum += loss.item() * x.size(0)
         correct += (out.argmax(1) == y).sum().item()
