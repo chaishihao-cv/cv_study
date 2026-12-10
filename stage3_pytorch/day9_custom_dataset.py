@@ -56,20 +56,25 @@ class CatDogDataset(Dataset):
         self.classes = CLASSES
         self.class_to_idx = CLASS_TO_IDX
         self.samples = []          # [(路径, 标签), ...]
-        # TODO 空1：遍历 CLASSES 里的每个类目录，收集图片路径和标签
-        #   for cls in CLASSES:
-        #       d = os.path.join(root, cls)
-        #       for name in sorted(os.listdir(d)):      ← 为什么要 sorted？写注释
-        #           if 是图片扩展名: self.samples.append((完整路径, CLASS_TO_IDX[cls]))
-        raise NotImplementedError("任务 1-1：填 __init__，然后删掉这一行")
+        for cls in CLASSES:
+            d = os.path.join(root, cls)       
+            for name in sorted(os.listdir(d)):
+                if name.lower().endswith(IMG_EXT):
+                    self.samples.append((os.path.join(d, name), CLASS_TO_IDX[cls]))
+        # sorted：让索引顺序在各种机器、各次运行都一致；os.listdir 的返回顺序本身不保证
+        # 只存 (路径, 标签)，不存图片像素：图片在 __getitem__ 里按需打开，内存才撑得住
 
     def __len__(self):
-        # TODO 空2：返回样本总数
-        raise NotImplementedError("任务 1-2：填 __len__")
+        return len(self.samples)      # 唯一数据源：和 __getitem__ 用的同一个列表
 
     def __getitem__(self, i):
-        # TODO 空3：五步 —— 取 (path, label) → with Image.open → convert("RGB") → transform → 返回
-        raise NotImplementedError("任务 1-3：填 __getitem__")
+        path, label = self.samples[i]          # ① 取 (路径, 标签)
+        with Image.open(path) as im:           # ② 用时才打开，读完立刻释放句柄
+            img = im.convert("RGB")            # ③ 灰度/带 alpha 的图统一成 3 通道
+        if self.transform:                     # ④ 变换（吃 PIL 图）
+            img = self.transform(img)
+        return img, label                      # ⑤ 返回 (tensor, int)
+
 
 
 def task1():
@@ -97,11 +102,9 @@ def task2(tr, va):
         n = min(len(ref), len(mine))
         for i in range(n):
             x1, y1 = ref[i]
-            # TODO 空4：取 mine[i]，比较 label 是否相等、tensor 是否 allclose(atol=1e-5)
-            #   x2, y2 = mine[i]
-            #   if y1 != y2: label_bad += 1
-            #   if x1.shape != x2.shape or not torch.allclose(x1, x2, atol=1e-5): diffs += 1
-            raise NotImplementedError("任务 2：填逐条比较，然后删掉这一行")
+            x2, y2 = mine[i]
+            if y1 != y2: label_bad += 1
+            if x1.shape != x2.shape or not torch.allclose(x1, x2, atol=1e-5): diffs += 1
         print(f"    逐条比 {n} 条：张量不一致 {diffs}，标签不一致 {label_bad}")
 
     # 确定性 vs 随机性：同一索引取两次
@@ -136,9 +139,8 @@ def task3(tr, va):
     for nw in (0, 2, 4):
         ld = DataLoader(light, batch_size=32, shuffle=False, num_workers=nw)
         t0 = time.time()
-        # TODO 空5：把整个 loader 走一遍（for _ in ld: pass），然后打印耗时
-        #   提示：num_workers > 0 时 Windows 需要 __main__ 保护 —— 本脚本已有，别删
-        raise NotImplementedError("任务 3：填计时循环")
+        for _ in ld:                    # 把 20 批全取出来：读盘 + 解码 + 变换，不训练
+            pass
         print(f"    num_workers={nw}: {time.time() - t0:.2f} s")
 
 
@@ -169,10 +171,12 @@ def parse_voc_xml(xml_path):
 
 
 def voc_collate(batch):
-    """batch = [(img, boxes, labels), ...]
-    TODO 空6：图 stack 起来，boxes / labels 保持 list
-    """
-    raise NotImplementedError("任务 4-2：填 voc_collate")
+    """batch = [(img, boxes(N,4), labels(N)), ...]
+    图能 stack（尺寸都是 224×224）；框不能（每张图的框数不同）→ 留成 list 保住"框属于哪张图"。"""
+    imgs = torch.stack([b[0] for b in batch], 0)
+    boxes = [b[1] for b in batch]
+    labels = [b[2] for b in batch]
+    return imgs, boxes, labels
 
 
 class VocBBoxDataset(Dataset):
@@ -193,9 +197,11 @@ class VocBBoxDataset(Dataset):
             img = im.convert("RGB")
         if self.transform:
             img = self.transform(img.resize((224, 224)))
-        # TODO 空7（留给阶段 4）：boxes 现在是原图坐标，图被缩到 224×224 后必须同比缩放
-        #   思路：sx = 224/W, sy = 224/H，四个坐标分别乘
-        return img, torch.tensor(boxes, dtype=torch.float32), torch.tensor(labels, dtype=torch.long)
+        # 框随图缩放：原图 (W,H) → 224×224，横纵比例不同（图被拉伸），所以 sx/sy 分开乘
+        sx, sy = 224.0 / W, 224.0 / H
+        boxes = torch.tensor(boxes, dtype=torch.float32)   # 先转 tensor，list 不能 *= tensor
+        boxes *= torch.tensor([sx, sy, sx, sy])            # 对应 x1, y1, x2, y2
+        return img, boxes, torch.tensor(labels, dtype=torch.long)
 
 
 def task4():
@@ -314,11 +320,10 @@ def task6(my_tr, my_va, dev, h_mine):
     cnt = Counter(labels)
     print("  训练集类别计数:", {IDX_TO_NAME[k]: v for k, v in cnt.items()})
 
-    # TODO 空8：按"每类权重 = 1/该类数量"算每个样本的权重，建 sampler
-    #   w_per_cls = {c: 1.0 / cnt[c] for c in cnt}
-    #   weights = [w_per_cls[y] for y in labels]
-    #   sampler = WeightedRandomSampler(weights, num_samples=len(weights), replacement=True)
-    raise NotImplementedError("任务 6：填权重与 sampler，然后删掉这一行")
+    # 每类权重 = 1/该类数量：让 cat 283×(1/283) = dog 330×(1/330) = 1，两类总权重相等 → 各抽 50%
+    w_per_cls = {c: 1.0 / cnt[c] for c in cnt}
+    weights = [w_per_cls[y] for y in labels]
+    sampler = WeightedRandomSampler(weights, num_samples=len(weights), replacement=True)
 
     print("  每类权重:", {IDX_TO_NAME[k]: round(v, 6) for k, v in w_per_cls.items()})
     print("  一个 epoch 采样分布:", {IDX_TO_NAME[k]: v for k, v in Counter([labels[i] for i in sampler]).items()})
@@ -337,7 +342,8 @@ def task6(my_tr, my_va, dev, h_mine):
                 if y == CLASS_TO_IDX["cat"]:
                     cat_as_dog += 1
     print(f"  加权模型分错 {wrong}/{len(my_va)}（猫→狗 {cat_as_dog}，狗→猫 {wrong - cat_as_dog}）")
-    print("  注意：best 变高了，但分错方向翻了个面 —— 为什么？（讲义第十节）")
+    print("  注意：best 变高了，但分错方向不稳定（两次实测 14/61 与 28/23，3 轮不足以下结论）")
+
 
 
 def main():
