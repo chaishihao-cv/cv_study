@@ -409,7 +409,10 @@ Windows 用 `spawn`：每个 worker 是新进程，要重新 import 模块（含
 - [x] 加权采样表填完，能说出"3 轮 + 141 张不足以下结论"
 - [x] `notes/day9.md` 写完，提交并 push
 
-**明天（day10）**：转置卷积与上采样（`ConvTranspose2d` / `interpolate`），为阶段 4 的分割与检测头做准备。
+**明天（day10）**：优化器对比（SGD / Momentum / Nesterov / Adam / AdamW / RMSprop），见 `notes/day10-详细讲义.md`。
+
+> 更正：本文初稿误写"day10 = 转置卷积与上采样"。按 `notes/13周学习计划.md` 第 75 行，day10 是**优化器对比**（`day10_optimizer_compare.py`），上采样那部分在阶段 4。
+
 
 ---
 
