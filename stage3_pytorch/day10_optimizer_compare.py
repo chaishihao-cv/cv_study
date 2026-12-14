@@ -62,7 +62,7 @@ class SmallCNN(nn.Module):
         return self.head(self.features(x))
 
 
-def build_opt(name, params, lr, wd=0.0, mom=0.9):
+def build_opt(name, params, lr=1e-3, wd=0.0, mom=0.9):
     """一个名字 → 一个优化器对象。改超参就改这里，别在循环里到处改。"""
     if name == "SGD":
         return torch.optim.SGD(params, lr=lr, weight_decay=wd)
@@ -125,10 +125,20 @@ def task1(dev):
     print("\n--- 任务 1: 手写一步 SGD vs torch.optim.SGD ---")
     torch.manual_seed(0)
     w = nn.Parameter(torch.tensor([1.0, -2.0, 3.0]))
-    # TODO 空1：算一次"假损失"的梯度，然后手写更新 w = w - lr * w.grad
+    # 空1：算一次"假损失"的梯度，然后手写更新 w = w - lr * w.grad
     #   提示：loss = (w ** 2).sum()  →  w.grad = 2w；lr 取 0.1
     #   然后另起一个张量 w2，用 torch.optim.SGD(lr=0.1) 走一步，比两组数是否逐位相同
-    raise NotImplementedError("任务 1：手写一步 SGD，然后删掉这一行")
+    loss = (w ** 2).sum()
+    loss.backward()
+    with torch.no_grad():
+        w -= 0.1 * w.grad
+
+    w2 = nn.Parameter(torch.tensor([1.0, -2.0, 3.0]))
+    opt = torch.optim.SGD([w2], lr=0.1)
+    opt.zero_grad()
+    loss = (w2 ** 2).sum()
+    loss.backward()
+    opt.step()
 
     print("  手写一步:", [round(v, 6) for v in w.detach().tolist()])
     print("  库  一步:", [round(v, 6) for v in w2.detach().tolist()])
@@ -149,13 +159,23 @@ def task2():
         s = torch.zeros(1)
         steps = []
         for t in range(1, 6):
-            # TODO 空2：按讲义第二节的公式手算三种规则的 w
+            # 空2：按讲义第二节的公式手算三种规则的 w
             #   SGD:      w = w - lr * g
             #   Momentum: v = mom*v + g;  w = w - lr * v
             #   Adam:     m = 0.9*m + 0.1*g; s = 0.999*s + 0.001*g**2
             #             w = w - lr * (m/(1-0.9**t)) / (sqrt(s/(1-0.999**t)) + 1e-8)
             #   lr：SGD/Momentum 用 1e-2；Adam 用 1e-3（自适应系本来就该小 10 倍）
-            raise NotImplementedError("任务 2：按公式手算单步位移，然后删掉这一行")
+            if kind == "SGD":
+                w -= 1e-2 * g_const
+            elif kind == "Momentum":
+                v = 0.9 * v + g_const
+                w -= 1e-2 * v
+            elif kind == "Adam":
+                m = 0.9 * m + 0.1 * g_const
+                s = 0.999 * s + 0.001 * g_const**2
+                w -= 1e-3 * (m/(1-0.9**t)) / (torch.sqrt(s/(1-0.999**t)) + 1e-8)
+            else:
+                raise ValueError(kind)
             steps.append(round(w.item(), 5))
         print(f"  {kind:<9} 5 步累计位移: {steps}")
     # 期望：SGD [-0.05,-0.1,-0.15,-0.2,-0.25]（等距）
@@ -188,8 +208,18 @@ def task3():
         path = [p.clone()]
         for t in range(1, 41):
             g = grad2d(p[0].item(), p[1].item())
-            # TODO 空3：写三种规则各一步（公式同任务 2），lr 都取 1e-2
-            raise NotImplementedError("任务 3：写轨迹迭代，然后删掉这一行")
+            # 空3：写三种规则各一步（公式同任务 2），lr 都取 1e-2
+            if kind == "SGD":
+                p -= 1e-2 * g   
+            elif kind == "Momentum":
+                v = 0.9 * v + g
+                p -= 1e-2 * v
+            elif kind == "Adam":
+                m = 0.9 * m + 0.1 * g
+                s = 0.999 * s + 0.001 * g**2
+                p -= 1e-2 * (m/(1-0.9**t)) / (torch.sqrt(s/(1-0.999**t)) + 1e-8)
+            else:
+                raise ValueError(kind)
             path.append(p.clone())
         P = torch.stack(path)
         trajs[kind] = P
@@ -223,8 +253,10 @@ def task4(dev, tl, vl):
             ("Adam", 1e-3), ("AdamW", 1e-3), ("RMSprop", 1e-3)]
     res = {}
     for name, lr in runs:
-        # TODO 空4：调 train_one，把结果存进 res[name]
-        raise NotImplementedError("任务 4：跑六组，然后删掉这一行")
+        # 空4：调 train_one，把结果存进 res[name]
+        hist, wnorm, _ = train_one(name, lr, 6, dev, tl, vl, crit)
+        res[name] = hist
+
 
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.4))
     for name, lr in runs:
@@ -261,13 +293,17 @@ def task5(dev, tl, vl):
     crit = nn.CrossEntropyLoss()
     for name, lrs in (("SGD", [1e-1, 1e-2, 1e-3]), ("Adam", [1e-2, 1e-3, 1e-4])):
         for lr in lrs:
-            # TODO 空5：每个 lr 只跑 2 轮，记录最后一轮 val_acc 和权重模
-            raise NotImplementedError("任务 5：跑 lr 扫描，然后删掉这一行")
+            # 空5：每个 lr 只跑 2 轮，记录最后一轮 val_acc 和权重模
+            hist, wnorm, _ = train_one(name, lr, 2, dev, tl, vl, crit)
+            print(f"  {name:<9} lr={lr:.3f} 第 2 轮 val_acc {hist[-1]['va_acc']:.4f}，权重模 {wnorm:.4f}")
+
+
 
     print("\n  weight decay 的耦合（wd=1e-2，3 轮）")
     for name in ("Adam", "AdamW"):
-        # TODO 空6：wd 传 1e-2 各跑 3 轮，重点是最后的"权重模"
-        raise NotImplementedError("任务 5：跑 wd 耦合，然后删掉这一行")
+        # 空6：wd 传 1e-2 各跑 3 轮，重点是最后的"权重模"
+        hist, wnorm, _ = train_one(name, 1e-3, 3, dev, tl, vl, crit, wd=1e-2)
+        print(f"  {name:<9} wd=1e-2 第 3 轮 val_acc {hist[-1]['va_acc']:.4f}，权重模 {wnorm:.4f}")
     # 期望：Adam wd=1e-2 的权重模 ≈16.3，AdamW 同样 wd ≈18.0
     #   同样 wd，Adam 缩得更狠 —— 因为 wd 进了梯度、又被 1/sqrt(v) 放大；AdamW 直接把 wd 乘在权重上（解耦）
 
@@ -277,12 +313,15 @@ def task5(dev, tl, vl):
 # ============================================================
 def task6():
     print("\n--- 任务 6: 结论 ---")
-    # TODO 空7：用三句话把今天的结论写出来（print 即可）
-    raise NotImplementedError("任务 6：写结论，然后删掉这一行")
-    # 参考三条（用你自己的话写）：
-    # ① 同样的 lr，Adam 一步挪的"相对距离"更大（每个参数除以自己的梯度尺度），但 lr 给大了照样炸
-    # ② 判断"收敛"要看 train loss；val acc 在 141 张上会因为预测整体翻面而剧烈跳动
-    # ③ Adam 里的 weight_decay 被自适应步长放大，要真衰减就用 AdamW
+    # 空7 结论：按"步长机制 → 看哪个指标 → wd 耦合 → 本机实测"的顺序写
+    print("  1. 判断收敛要看 train loss；val acc 在 141 张上会因为预测整体翻面而剧烈跳动")
+    print("  2. 同样的 lr，Adam 一步挪的相对距离更大（每个参数除以自己的梯度尺度），但 lr 给大了照样炸")
+    print("  3. Adam 里的 weight_decay 被自适应步长放大，要真衰减就用 AdamW")
+    print("  4. AdamW 里的 weight_decay 不会被自适应步长放大，所以更稳定")
+    print('SGD 的甜区在 1e-2：1e-1 太猛（ep1 loss 0.936，抖动大），1e-3 太慢（ep2 loss 0.686，欠训练）')
+    print('Adam 的 lr=1e-2 已经发散 —— 但 train_loss 只要 0.687，看着还行，靠"权重模 25.34"才抓出来 → 判断发散要看权重模，不要只看 loss')
+    print('权重模的健康区是 17.8~18.0（初始量级）。凡是跑到 25 以上，不管 loss 多好看，基本都是 lr 太大了')    
+
 
 
 def main():
