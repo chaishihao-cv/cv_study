@@ -1,0 +1,27 @@
+{
+  "_note": "day11 备课实测数字，均在本机 RTX 3050 / torch 2.4.1+cu118 上跑出；RNG 抖动 ±0.02 属于正常",
+  "model": {"name": "SmallCNN", "params": 97938},
+  "state_dict": {"items": 26, "param_tensors": 14, "buf_tensors": 12, "param_numel": 97938, "buf_numel": 484,
+                 "buf_names": ["features.0.1.running_mean", "features.0.1.running_var", "features.0.1.num_batches_tracked",
+                                "features.1.1.running_mean", "features.1.1.running_var", "features.1.1.num_batches_tracked",
+                                "features.2.1.running_mean", "features.2.1.running_var", "features.2.1.num_batches_tracked",
+                                "features.3.1.running_mean", "features.3.1.running_var", "features.3.1.num_batches_tracked"]},
+  "file_kb": {"state_dict": 393.4, "whole_model": 399.6, "checkpoint": 1170.5,
+              "theory_fp32": 382.6, "theory_adam": 765.1, "theory_fp16": 191.3},
+  "resume": {
+    "A": [{"ep": 1, "tr_loss": 0.710, "va_acc": 0.3688}, {"ep": 2, "tr_loss": 0.689, "va_acc": 0.6312},
+          {"ep": 3, "tr_loss": 0.671, "va_acc": 0.6454}, {"ep": 4, "tr_loss": 0.666, "va_acc": 0.6241}],
+    "B1": [{"ep": 1, "tr_loss": 0.710, "va_acc": 0.3688}, {"ep": 2, "tr_loss": 0.689, "va_acc": 0.6241}],
+    "B2": [{"ep": 3, "tr_loss": 0.674, "va_acc": 0.6383}, {"ep": 4, "tr_loss": 0.668, "va_acc": 0.6879}],
+    "C2": [{"ep": 3, "tr_loss": 0.688, "va_acc": 0.5816}, {"ep": 4, "tr_loss": 0.681, "va_acc": 0.6454}]
+  },
+  "weight_norm": {"A": 18.016, "B": 18.017, "C": 18.092},
+  "resume_step_norm": {"with_opt": 0.0412, "weight_only": 0.3129, "ratio": 7.59, "theory_lr_sqrtN": 0.3130},
+  "load_errors": {
+    "shape": "size mismatch for head.2.weight: copying a param with shape torch.Size([3, 128]) from checkpoint, the shape in current model is torch.Size([2, 128]).",
+    "missing": "Missing key(s) in state_dict: \"head.2.weight\", \"head.2.bias\".",
+    "strict_false": "missing_keys=['head.2.weight', 'head.2.bias'], unexpected_keys=[]"
+  },
+  "bn": {"with_full_state_dict": 0.4965, "params_only": 0.6383, "all_dog_baseline": 0.6383},
+  "device": {"saved_on": "cuda:0", "load_default": "cuda:0", "map_location_cpu": "cpu"}
+}
