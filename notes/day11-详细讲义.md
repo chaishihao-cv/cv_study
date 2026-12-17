@@ -44,9 +44,7 @@ len(sd)                       # 26
 
 4 个 `BatchNorm2d`，每个贡献 3 项：`running_mean`（16/32/64/128 维）、`running_var`（同）、`num_batches_tracked`（1 个标量）。
 
-\[
-16+32+64+128\ =\ 240,\quad 240\times 2+4\ =\ 484
-\]
+16 + 32 + 64 + 128 = 240，240 × 2 + 4 = 484
 
 **为什么 buffer 也算"状态"**：`model.train()` 时 BN 用当前 batch 的均值方差，同时用滑动平均更新 `running_mean/var`；
 `model.eval()` 时**只用 `running_mean/var`**。所以 buffer 是"训练期间学到的统计量"，
@@ -83,16 +81,12 @@ import 那个模块、那个类。于是：
 
 理论账（fp32 = 4 字节）：
 
-\[
-97{,}938\times4\ \text{B}\ =\ 391{,}752\ \text{B}\ \approx\ 382.6\ \text{KB}
-\]
+`97,938 × 4 B = 391,752 B ≈ 382.6 KB`
 
 实测 393.4 KB 比理论多约 10 KB（zip 头 + 484 个 buffer 张量各自的元数据），量级对得上。
 checkpoint 的账：
 
-\[
-382.6\ \text{(权重)} + 2\times382.6\ \text{(exp\_avg + exp\_avg\_sq)}\ \approx\ 1147.8\ \text{KB}
-\]
+`382.6（权重）+ 2 × 382.6（exp_avg + exp_avg_sq）≈ 1147.8 KB`
 
 实测 1170.5 KB。**注意这个"3 倍"在真实网络里会被放大**：ResNet-50 权重约 100 MB，加 Adam 状态就是 300 MB，
 再乘上"best/last/多折/多 seed"就是几个 GB —— 部署时只发 `state_dict`，训练中间件才留 checkpoint。
@@ -146,20 +140,18 @@ print(info.missing_keys)      # 自己确认到底缺了什么，别盲信 stric
 
 差 7.6 倍。而 0.3129 几乎正好等于：
 
-\[
-lr\times\sqrt{N}\ =\ 10^{-3}\times\sqrt{97{,}938}\ =\ 0.3130
-\]
+`lr * sqrt(N) = 1e-3 * sqrt(97938) = 0.3130`
 
-**为什么刚好是这个值**：冷启动的 Adam 里 \(m_0=v_0=0\)，第一步
+**为什么刚好是这个值**：冷启动的 Adam 里 m0 = v0 = 0，第一步的偏差修正后是
 
-\[
-\hat m_1=\frac{0.1g}{1-0.9}=g,\qquad
-\hat v_1=\frac{0.001g^2}{1-0.999}=g^2,\qquad
-\Delta\theta=-\frac{lr\,\hat m_1}{\sqrt{\hat v_1}+\epsilon}\approx -lr\cdot\text{sign}(g)
-\]
+```
+m_hat = 0.1*g / (1-0.9)   = g
+v_hat = 0.001*g^2 / (1-0.999) = g^2
+Delta = -lr * m_hat / (sqrt(v_hat) + eps) ≈ -lr * sign(g)
+```
 
-即**每个参数都朝梯度方向迈满整步 \(lr\)**，所以整条权重向量的位移 \(\approx lr\sqrt{N}\)。
-带状态时，\(\sqrt{\hat v}\) 是历史梯度尺度的滑动平均，步长被压回到正常量级（本机 0.04 左右）。
+即**每个参数都朝梯度方向迈满整步 lr**，所以整条权重向量的位移 ≈ `lr * sqrt(N)`。
+带状态时，`sqrt(v)` 是历史梯度尺度的滑动平均，步长被压回到正常量级（本机 0.04 左右）。
 
 → 一句话：**只存权重，Adam 会把"热身"重做一遍**，前期学到的步长尺度全丢。
 
@@ -225,7 +217,7 @@ ckpt["cuda_rng"] = torch.cuda.get_rng_state_all()          # GPU（多卡是 lis
 | fp16 | 191.3 KB | — |
 
 工程含义：fp16/bf16 存权重能省一半显存和带宽，推理速度也更快（配合 `model.half()`），但**训练中间态必须 fp32**，
-否则 Adam 的 \(\hat v\) 会下溢 —— 这也是"混合精度"要留一份 fp32 master weights 的原因。
+否则 Adam 的 `v`（梯度平方的滑动平均）会下溢 —— 这也是"混合精度"要留一份 fp32 master weights 的原因。
 
 ---
 
@@ -281,7 +273,7 @@ torch.save(ckpt, f"ckpt_ep{ep}.pt")
 ## 十四、面试话术（部署 + 缺陷检测岗）
 
 > "我们训练和推理是分开的：训练侧每个 epoch 存一个 checkpoint，里面是 `model + optimizer + scheduler + epoch + config`，
-> 断点续训必须带优化器状态，不然 Adam 的动量归零，恢复后第一步步长会放大到 \(lr\sqrt{N}\) 那个量级，等于重新热身。
+> 断点续训必须带优化器状态，不然 Adam 的动量归零，恢复后第一步步长会放大到 `lr * sqrt(N)` 那个量级，等于重新热身。
 > 导出侧只导 `state_dict`，因为整个对象 pickle 了类路径，换环境就加载不回来；推理统一 `map_location='cpu'` 加载，
 > 先 `eval()` 再 `no_grad()`。上线前会核对一遍 BN 的 running stats 有没有一起带过去 —— 我们踩过一次，
 > 只加载参数，权重都在，但验证集 acc 掉到全猜一类的基线。"

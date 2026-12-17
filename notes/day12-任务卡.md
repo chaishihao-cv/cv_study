@@ -50,7 +50,7 @@
   1. plain 每加 5 块涨约一个数量级（2.9e-2 → 1.6e4）
   2. residual 从 0.10 到 1.03，20 倍深度只涨一个数量级
   3. **浅层（2~5 块）res 的梯度反而更大** —— 捷径多一条路
-- 数学：\(\partial L/\partial x=\partial L/\partial H\,(1+\partial F/\partial x)\)，那个 1 就是捷径
+- 数学：d L/d x=d L/d H (1+d F/d x)，那个 1 就是捷径
 
 ### 任务 5：训练对比
 - 空7：`Stack(blk, 6, ch=16)`，`train_eval(..., 3, tag=kind)`，结果存 `res[kind]`
@@ -66,11 +66,11 @@
 
 ## 三、三问三答（填完自测）
 
-**Q1：残差块为什么不直接学 \(H(x)\)？**
-A：学 \(F\) 等于给了"恒等"这个参照点：权重趋 0 → \(F\to0\) → 输出 \(\to x\)。学 0 只要权重归零，学恒等要靠卷积精确拟合，难得多。实测初始化时 \(\|F\|/\|x\|=0.2254\)、置零后输出逐位等于 `relu(x)`。
+**Q1：残差块为什么不直接学 H(x)？**
+A：学 F 等于给了"恒等"这个参照点：权重趋 0 → F→0 → 输出 → x。学 0 只要权重归零，学恒等要靠卷积精确拟合，难得多。实测初始化时 |F|/|x|=0.2254、置零后输出逐位等于 `relu(x)`。
 
 **Q2：为什么残差能让 40 层可训？给出机制和数字。**
-A：反向时 \(\partial L/\partial x=\partial L/\partial H(1+\partial F/\partial x)\)，那个 1 提供不衰减的直连通道，连乘不会指数变化。实测 40 块：plain 第 1 层梯度 \(1.6\times10^4\)，res 只有 \(1.0\)，差 16,011 倍。
+A：反向时 d L/d x=d L/d H(1+d F/d x)，那个 1 提供不衰减的直连通道，连乘不会指数变化。实测 40 块：plain 第 1 层梯度 1.6e4，res 只有 1.0，差 16,011 倍。
 
 **Q3：`stride=2` 且通道翻倍时，捷径该怎么写？漏了报什么？**
 A：`Conv2d(cin,cout,1,stride=2,bias=False)+BN(cout)`（8,448 参数）。漏了直接 `f+x` 会报 `The size of tensor a (28) must match the size of tensor b (56) at non-singleton dimension 3`。
