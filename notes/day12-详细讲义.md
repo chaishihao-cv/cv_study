@@ -35,14 +35,33 @@ H(x) = F(x) + x
 
 ```python
 class BasicBlock(nn.Module):
+    """残差基本块：两层 3×3 卷积 + 一条把输入直接送回来的捷径。
+
+    形状：输入 [N, cin, H, W] → 输出 [N, cout, H/stride, W/stride]
+    参数：2 个 3×3 卷积 + 2 个 BN；通道不变时捷径零参数，共 73,984（64→64）
+    """
+
     def __init__(self, cin, cout, stride=1):
         super().__init__()
+
+        # ---- 主干第一层：唯一会改变形状的地方 ----
+        # stride 控制下采样（=2 时 H/W 减半），cout 决定通道数
+        # bias=False：后面紧跟 BN，偏置会被 BN 的 beta 吸收，带 bias 纯浪费参数
         self.conv1 = nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False)
-        self.bn1   = nn.BatchNorm2d(cout)
+        self.bn1   = nn.BatchNorm2d(cout)     # 每通道一组 (gamma, beta) + 3 个 buffer 统计量
+
+        # ---- 主干第二层：stride 固定为 1 ----
+        # 下采样已经在 conv1 做完，这里再传 stride 会让分辨率掉 4 倍
         self.conv2 = nn.Conv2d(cout, cout, 3, stride=1, padding=1, bias=False)
         self.bn2   = nn.BatchNorm2d(cout)
+
+        # inplace=True 就地覆盖输入，省一份显存；前提是那个张量之后不再需要原值
         self.relu  = nn.ReLU(inplace=True)
-        # 通道/尺寸变了，捷径也得跟着变，否则加不起来
+
+        # ---- 捷径：唯一目的是让 shortcut(x) 的形状 == 主干输出 f 的形状 ----
+        # 通道/尺寸变了（stride=2 或 cin != cout）→ 1×1 卷积对齐通道和分辨率，再跟 BN 对齐量级
+        #   64→128, stride=2 时：1*1*64*128 = 8,192 + BN 256 = 8,448 个参数
+        # 形状本来就一致 → Identity 原样返回 x，零参数（残差在参数上"白送"的根源）
         if stride != 1 or cin != cout:
             self.short = nn.Sequential(
                 nn.Conv2d(cin, cout, 1, stride=stride, bias=False), nn.BatchNorm2d(cout))
@@ -50,7 +69,16 @@ class BasicBlock(nn.Module):
             self.short = nn.Identity()
 
     def forward(self, x):
+        # 形状变化（以 64→128, stride=2 为例）：
+        #   x        [N, 64, 56, 56]
+        #   conv1    [N,128, 28, 28]   ← 通道翻倍 + 分辨率减半
+        #   bn1/relu 形状不变
+        #   conv2    [N,128, 28, 28]   ← stride=1，只提特征
+        #   bn2      [N,128, 28, 28]   ← 注意此处不加 relu，留到相加之后再激活
         f = self.bn2(self.conv2(self.relu(self.bn1(self.conv1(x)))))
+
+        # 相加：f 与 short(x) 必须同形状（不同会报 size mismatch）
+        # 相加放在 relu 之前：先 relu 会削掉 x 的负值，恒等通路就残了
         return self.relu(f + self.short(x))
 ```
 

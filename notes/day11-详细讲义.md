@@ -31,10 +31,16 @@ day10 说过 Adam/AdamW 的 `state` 里给每个参数存了两份动量 `exp_av
 ## 三、state_dict 解剖：14 个参数 + 12 个 buffer
 
 ```python
+# state_dict() 返回一个 OrderedDict：名字（点分路径）→ 张量
+# 名字的层级跟你在 __init__ 里写的模块嵌套一一对应
 sd = model.state_dict()
-len(sd)                       # 26
-[name for name, _ in model.parameters()]   # 14 个
-[name for name, _ in model.buffers()]      # 12 个
+len(sd)                                    # 26 项 = 14 个参数张量 + 12 个 buffer 张量
+
+# parameters() 只给"可训练"的（w/b），backward 会给它们写 .grad
+[name for name, _ in model.parameters()]   # 14 个：4 组 conv/linear 的 weight + BN 的 gamma/beta
+
+# buffers() 给"不可训练但会被 forward 改写"的，BN 的滑动统计量就在这儿
+[name for name, _ in model.buffers()]      # 12 个：4 个 BN × (running_mean, running_var, num_batches_tracked)
 ```
 
 | 类别 | 项数 | 标量数 | 例子 |
@@ -55,8 +61,12 @@ len(sd)                       # 26
 ## 四、为什么不能存整个对象
 
 ```python
-torch.save(model, "whole.pt")      # 方式 B：pickle 整个 nn.Module
-model = torch.load("whole.pt")     # 依赖"类的模块路径"
+# 方式 B：把整个 nn.Module 对象 pickle 下去
+# 文件里除了张量，还写了一句"去 __main__ 模块找 SmallCNN 这个类"
+torch.save(model, "whole.pt")
+
+# 读回来时 torch 会照着那句话去 import —— 换个脚本名（没有 __main__.SmallCNN）就失败
+model = torch.load("whole.pt")
 ```
 
 `torch.save(model)` 写进去的是 pickle 流，里面记录的是 `__main__.SmallCNN` 这种**类路径字符串**，加载时会去
@@ -105,9 +115,16 @@ checkpoint 的账：
 尺寸不匹配照样 `RuntimeError`。所以加载别人改过分类头的权重，正确姿势是：先自己把不匹配的 key 过滤掉，再 `strict=False`。
 
 ```python
+# 想"只加载 backbone、分类头自己重新训"时，先把不要的 key 过滤掉
+# 这里 head.2 是最后的 Linear(128, 2)，换了类别数它的 shape 一定不匹配
 sd = {k: v for k, v in ckpt["model"].items() if not k.startswith("head.2.")}
+
+# strict=False：允许"缺 key"，并把缺了哪些/多了哪些还给你
 info = model.load_state_dict(sd, strict=False)
-print(info.missing_keys)      # 自己确认到底缺了什么，别盲信 strict=False
+
+# 别盲信 strict=False —— 一定要自己看返回值，确认缺的正是你打算丢的那几个
+print(info.missing_keys)      # ['head.2.weight', 'head.2.bias']
+print(info.unexpected_keys)   # []，多出来的 key 同样会在这里
 ```
 
 ---
@@ -173,9 +190,13 @@ Delta = -lr * m_hat / (sqrt(v_hat) + eps) ≈ -lr * sign(g)
 要**逐位复现**，checkpoint 里还得加：
 
 ```python
-ckpt["rng"] = torch.get_rng_state()                       # CPU
-ckpt["cuda_rng"] = torch.cuda.get_rng_state_all()          # GPU（多卡是 list）
-# 恢复：torch.set_rng_state(ckpt["rng"])
+# 把随机数状态也塞进 checkpoint —— 训练里 shuffle 和数据增强都吃全局 RNG
+ckpt["rng"] = torch.get_rng_state()                 # CPU 侧的 RNG 状态（一个 ByteTensor）
+ckpt["cuda_rng"] = torch.cuda.get_rng_state_all()   # GPU 侧，多卡时是一个 list
+
+# 恢复时按相反顺序塞回去，之后 torch.rand / randperm 的序列就和原来一致
+torch.set_rng_state(ckpt["rng"])
+torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
 ```
 
 实测 `torch.get_rng_state()` + `torch.set_rng_state()` 确实能让后续 `torch.rand` 完全一致。
@@ -224,14 +245,16 @@ ckpt["cuda_rng"] = torch.cuda.get_rng_state_all()          # GPU（多卡是 lis
 ## 十一、工程规范：真实项目里怎么存
 
 ```python
+# 一个"能给同事接着跑"的 checkpoint：状态 + 元信息都齐了
 ckpt = {
-    "epoch": ep,
-    "model": model.state_dict(),
-    "opt": opt.state_dict(),
-    "scheduler": sch.state_dict(),      # 有就存，学习率调度也是状态
-    "best_acc": best,
-    "config": {"arch": "smallcnn", "lr": 1e-3, "wd": 1e-2},   # 复现实验的最小信息
+    "epoch": ep,                                  # 从第几轮存下来的，续训时 +1 接着跑
+    "model": model.state_dict(),                  # 权重 + BN 的 buffer（约 393 KB）
+    "opt": opt.state_dict(),                      # Adam 的 exp_avg / exp_avg_sq（约 2 倍权重）
+    "scheduler": sch.state_dict(),                # 学习率调度的内部计数，不存会导致 lr 从头开始
+    "best_acc": best,                             # 方便对比、也方便回滚
+    "config": {"arch": "smallcnn", "lr": 1e-3, "wd": 1e-2},   # 复现实验的最小必要信息
 }
+# 文件名带 epoch，别用 final/最新 这种名字，否则你自己都分不清哪个是哪个
 torch.save(ckpt, f"ckpt_ep{ep}.pt")
 ```
 
