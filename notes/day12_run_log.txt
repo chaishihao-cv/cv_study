@@ -1,0 +1,48 @@
+device: cuda
+数据: 613 141
+
+--- 任务 2: 参数账 ---
+  BasicBlock(64) 73984 | PlainBlock(64) 73984 | 差 0
+  BasicBlock(64->128,s2) 230144 | 其中 shortcut 8448
+
+--- 任务 3: 初始化时的恒等性 ---
+  ||F||/||x||: 0.2254
+  cos(块输出, x): 0.6906 | cos(F, x): 0.0005
+  置零后 allclose(out, relu(x)): True
+
+--- 任务 4: 第一层梯度 vs 块数 ---
+  depth  2: plain 2.947e-02 | res 1.014e-01
+  depth  5: plain 7.697e-02 | res 1.210e-01
+  depth 10: plain 4.615e-01 | res 1.592e-01
+  depth 20: plain 1.908e+01 | res 3.524e-01
+  depth 40: plain 1.645e+04 | res 1.027e+00
+
+--- 任务 5: plain vs res 训练对比（6 块 / 16 通道 / 3 轮）---
+  plain  ep1: tr_loss 0.6844 / val_acc 0.3617
+  plain  ep2: tr_loss 0.6819 / val_acc 0.5532
+  plain  ep3: tr_loss 0.6765 / val_acc 0.6170
+  plain  权重模 16.704 | 参数 28530 | 10.7s
+  res    ep1: tr_loss 0.8265 / val_acc 0.5319
+  res    ep2: tr_loss 0.6893 / val_acc 0.6312
+  res    ep3: tr_loss 0.6805 / val_acc 0.6312
+  res    权重模 16.673 | 参数 28530 | 10.8s
+  plain 末轮 tr_loss 0.6765 / val_acc 0.6170
+  res 末轮 tr_loss 0.6805 / val_acc 0.6312
+
+--- 任务 6: 不加捷径变换会怎样 / ResNet18 ---
+  报错原文：
+  The size of tensor a (28) must match the size of tensor b (56) at non-singleton dimension 3
+  ResNet18 总参数 11,689,512 | layer1[0] 是 BasicBlock
+    conv1       9,408
+    layer1    147,968
+    layer2    525,568
+    layer3  2,099,712
+    layer4  8,393,728
+    fc        513,000
+
+结论：
+  1. 块写法：H(x) = relu(F(x) + x)，加法必须在最后一次 BN 之后、ReLU 之前；先 ReLU 再相加会把 x 的负值削掉，恒等通路就残了。
+  2. 参数代价：同通道时捷径是 Identity，零参数（73,984 对 73,984，差 0）；只有翻通道/降采样时付 1x1 卷积 + BN 的门票（64→128 时 8,448，占 3.7%）。
+  3.为什么能深：加法节点的反向是 1:1 分配、不衰减，梯度可以从捷径直接回流到第 1 层，不必穿过 2N 层卷积。实测 40 块时 plain 第 1 层梯度 1.6e4（指数失控），res 只有 1.03，差约 1.6 万倍，且 res 的量级几乎不随深度涨。
+  4. 实测看到什么：6 块 / 16 通道的真数据对比里，plain 0.6765/0.6099、res 0.6805/0.6312，差异落在噪声内 —— 6 块太浅，残差的价值不在多涨两个点，而在深网络的梯度稳定性。
+  5. 工程注意：只有 stage 第一个块带 1x1+BN 的 downsample，其余全是 Identity；对相加前的 f 不要用 inplace ReLU（Grad-CAM 这类要用中间激活的场景会拿到被覆盖的值）；部署时 BN 可以 fuse 进卷积，但加法口必须保留。

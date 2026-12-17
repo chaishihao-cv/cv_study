@@ -19,6 +19,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 import torchvision
+import torch.nn.functional as Fn
 
 DATA_ROOT = r"D:\cv_study\data\pets_voc"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,7 +62,7 @@ class BasicBlock(nn.Module):
     def __init__(self, cin, cout, stride=1):
         super().__init__()
         self.conv1 = nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False)
-        self.bn1 = nn.BatchNorm2d(cout)
+        self.bn1 = nn.BatchNorm2d(cout) 
         self.conv2 = nn.Conv2d(cout, cout, 3, stride=1, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(cout)
         self.relu = nn.ReLU(inplace=True)
@@ -71,13 +72,19 @@ class BasicBlock(nn.Module):
         #   (b) 否则（通道翻倍或下采样）→ 捷径也得做同样的变换：
         #       nn.Sequential(nn.Conv2d(cin, cout, 1, stride=stride, bias=False),
         #                     nn.BatchNorm2d(cout))
+        if stride != 1 or cin != cout:
+            self.short = nn.Sequential(nn.Conv2d(cin, cout, 1, stride = stride, bias=False),
+                                      nn.BatchNorm2d(cout))
+        else:
+            self.short = nn.Identity()
 
     def forward(self, x):
         # 空2：三步
         #   ① 主干：f = bn2(conv2(relu(bn1(conv1(x)))))   ← 最后一次不要 relu
         #   ② 相加：f + self.short(x)
         #   ③ 相加后再 relu，作为整个块的输出
-        raise NotImplementedError("空2：写 BasicBlock.forward")
+        f = self.bn2(self.conv2(self.relu(self.bn1(self.conv1(x)))))
+        return self.relu(f + self.short(x))
 
 
 # ============================================================
@@ -153,6 +160,10 @@ def task2(dev):
     # 空3：用 n_param 拿到四个数，下面三行 print 直接用
     #   ① BasicBlock(64->64) 总参数  ② PlainBlock(64->64) 总参数（下面算差）
     #   ③ BasicBlock(64->128, stride=2) 总参数  ④ 它的 shortcut 分支参数（b_down.short）
+    n_param(b_id)
+    n_param(p_id)
+    n_param(b_down)
+    n_param(b_down.short)
 
     print(f"  BasicBlock(64) {n_param(b_id)} | PlainBlock(64) {n_param(p_id)} | "
           f"差 {n_param(p_id) - n_param(b_id)}")
@@ -179,13 +190,24 @@ def task3(dev):
     #        cos 用 torch.nn.functional.cosine_similarity 对 flatten 后的两个向量算
     #   期望：||F||/||x|| ≈ 0.2254，cos ≈ 0.6906
     #   → 初始化时 F 只有输入的 1/4 大小，块输出主要由 x 决定：网络一开始就"近似恒等"
-
+    F = b.bn2(b.conv2(Fn.relu(b.bn1(b.conv1(x)))))
+    out = b(x)   # 块输出 = relu(F + x)，这才是任务卡要算 cos 的对象
+    cos_F = Fn.cosine_similarity(F.flatten(1), x.flatten(1), dim=1).mean().item()   # 附加：F 与 x 的正交程度
+    cos = Fn.cosine_similarity(out.flatten(1), x.flatten(1), dim=1).mean().item()
+    print(f"  ||F||/||x||: {(F.norm()/x.norm()).item():.4f}")
+    print(f"  cos(块输出, x): {cos:.4f} | cos(F, x): {cos_F:.4f}")
     # 空5：把块里所有 Conv2d 的 weight 置 0，再跑一遍，把 allclose(out, relu(x)) 存进 ok
     #   提示：for m in b.modules(): if isinstance(m, nn.Conv2d): m.weight.zero_()
     #        注意置零后要 b.eval() 再跑，比较的是 torch.relu(x)
     #   期望：True —— 捷径是一条"真的能走通"的通路，不是装饰
     ok = None
-
+    for m in b.modules(): 
+        if isinstance(m, nn.Conv2d): 
+            with torch.no_grad():
+                m.weight.zero_()
+    b.eval()
+    out = b(x)
+    ok = torch.allclose(out, torch.relu(x), atol=1e-6)
     print("  置零后 allclose(out, relu(x)):", ok)
 
 
@@ -198,14 +220,14 @@ def task4(dev):
     curve = {"plain": [], "res": []}
 
     # 空6：两层循环
-    #   for depth in depths:
-    #     for kind, blk in (("plain", PlainBlock), ("res", BasicBlock)):
-    #         torch.manual_seed(0)                      ← 每次重建前都固定种子
-    #         net = Stack(blk, depth, ch=32).to(dev)
-    #         xb = torch.randn(8, 3, 32, 32, device=dev)
-    #         net(xb).mean().backward()
-    #         g = net.stem[0].weight.grad.norm().item()
-    #         curve[kind].append(g)
+    for depth in depths:
+        for kind, blk in (("plain", PlainBlock), ("res", BasicBlock)):
+            torch.manual_seed(0)                      # ← 每次重建前都固定种子
+            net = Stack(blk, depth, ch=32).to(dev)
+            xb = torch.randn(8, 3, 32, 32, device=dev)
+            net(xb).mean().backward()
+            g = net.stem[0].weight.grad.norm().item()
+            curve[kind].append(g)
     #   提示：loss 用 out.mean() 就行，这里只关心梯度量级，不关心任务
 
     for i, depth in enumerate(depths):
@@ -231,11 +253,11 @@ def task5(dev, tl, vl):
     res = {}
 
     # 空7：两组各搭一个 Stack（6 块、ch=16），固定种子后训 3 轮
-    #   for kind, blk in (("plain", PlainBlock), ("res", BasicBlock)):
-    #       torch.manual_seed(0)
-    #       net = Stack(blk, 6, ch=16).to(dev)
-    #       hist, wn = train_eval(net, tl, vl, crit, dev, 3, tag=kind)
-    #       res[kind] = (hist, wn)
+    for kind, blk in (("plain", PlainBlock), ("res", BasicBlock)):
+        torch.manual_seed(0)
+        net = Stack(blk, 6, ch=16).to(dev)
+        hist, wn = train_eval(net, tl, vl, crit, dev, 3, tag=kind)
+        res[kind] = (hist, wn)
 
     for kind in ("plain", "res"):
         print(f"  {kind} 末轮 tr_loss {res[kind][0][-1]['tr_loss']:.4f} / "
@@ -275,7 +297,12 @@ def task6(dev):
     #         at non-singleton dimension 3
     #   注意报的是**空间维**（28 vs 56），不是通道维 —— 加法要求 shape 完全一致，
     #   先撞上的是被 stride=2 缩掉的 H/W。所以空1 的 (b) 分支不能省
-
+    xbad = torch.randn(2, 64, 56, 56, device=dev)
+    try:
+        NoShort().to(dev)(xbad)
+    except RuntimeError as e:
+        print("  报错原文：")
+        print("  " + str(e))
     r18 = torchvision.models.resnet18(weights=None)
     print(f"  ResNet18 总参数 {n_param(r18):,} | layer1[0] 是 {type(r18.layer1[0]).__name__}")
     for name, mod in [("conv1", r18.conv1), ("layer1", r18.layer1), ("layer2", r18.layer2),
@@ -287,6 +314,12 @@ def task6(dev):
     #   → layer2[0].downsample 就是 Conv2d(64,128,1,stride=2,bias=False) + BN(128)
 
     # 空9 结论：按「块怎么写 → 参数代价 → 为什么能深 → 实测看到什么 → 工程注意」写五条
+    print("\n结论：")
+    print("  1. 块写法：H(x) = relu(F(x) + x)，加法必须在最后一次 BN 之后、ReLU 之前；先 ReLU 再相加会把 x 的负值削掉，恒等通路就残了。")
+    print("  2. 参数代价：同通道时捷径是 Identity，零参数（73,984 对 73,984，差 0）；只有翻通道/降采样时付 1x1 卷积 + BN 的门票（64→128 时 8,448，占 3.7%）。")
+    print("  3.为什么能深：加法节点的反向是 1:1 分配、不衰减，梯度可以从捷径直接回流到第 1 层，不必穿过 2N 层卷积。实测 40 块时 plain 第 1 层梯度 1.6e4（指数失控），res 只有 1.03，差约 1.6 万倍，且 res 的量级几乎不随深度涨。")
+    print("  4. 实测看到什么：6 块 / 16 通道的真数据对比里，plain 0.6765/0.6099、res 0.6805/0.6312，差异落在噪声内 —— 6 块太浅，残差的价值不在多涨两个点，而在深网络的梯度稳定性。")
+    print("  5. 工程注意：只有 stage 第一个块带 1x1+BN 的 downsample，其余全是 Identity；对相加前的 f 不要用 inplace ReLU（Grad-CAM 这类要用中间激活的场景会拿到被覆盖的值）；部署时 BN 可以 fuse 进卷积，但加法口必须保留。")
 
 
 def main():
