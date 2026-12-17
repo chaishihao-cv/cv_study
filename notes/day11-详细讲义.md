@@ -54,7 +54,7 @@ len(sd)                                    # 26 项 = 14 个参数张量 + 12 �
 
 **为什么 buffer 也算"状态"**：`model.train()` 时 BN 用当前 batch 的均值方差，同时用滑动平均更新 `running_mean/var`；
 `model.eval()` 时**只用 `running_mean/var`**。所以 buffer 是"训练期间学到的统计量"，
-丢掉它 → eval 时 BN 拿初始值（mean=0, var=1）去归一化 → 网络输出全歪（第六节任务 5 实测掉到全猜狗基线）。
+丢掉它 → eval 时 BN 拿初始值（mean=0, var=1）去归一化 → 网络输出全歪（第九节任务 5 实测掉到 0.5887，比全猜狗基线 0.6383 还低）。
 
 ---
 
@@ -208,10 +208,13 @@ torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
 
 | 加载内容 | val_acc |
 |---|---|
-| 完整 `state_dict`（14 参数 + 12 buffer） | **0.4965**（70/141） |
-| 只加载 14 个参数张量 | **0.6383**（90/141） |
+| 完整 `state_dict`（14 参数 + 12 buffer） | **0.6596**（93/141，探针模型训 6 轮） |
+| 只加载 14 个参数张量 | **0.5887**（83/141） |
 
-0.6383 是**全猜狗**的基线（验证集猫 51 / 狗 90）。也就是说：权重都在，但模型等于瞎猜。
+只加载参数掉到 **0.5887，比"全猜狗"基线 0.6383（90/141）还低** —— 权重都在，但模型已经比什么都不学更差。
+
+> 数字口径：探针模型训 2 轮时完整加载只有 0.6312，和基线 0.6383 几乎重合，看不出差别；改到 6 轮（0.6596）差距才显形。**这也是个教训：对照实验要留足预算，否则结论会被噪声吃掉。**
+
 
 原因：新模型的 `running_mean=0, running_var=1`，eval 时 BN 用这两个值归一化，前面 4 层的输出分布全被搬歪，
 后面几层权重再准也没用。**这就是"权重看起来在、模型实际上是坏的"** —— 检测项目里最典型的翻车姿势之一。
@@ -273,7 +276,7 @@ torch.save(ckpt, f"ckpt_ep{ep}.pt")
 3. **忘了 `map_location`**：GPU 训练、CPU 推理直接崩。
 4. **`state_dict` 的 key 带前缀**：用 `nn.DataParallel` 存的 key 有 `module.` 前缀，单卡加载会全 missing；
    反过来也要处理（`{k.replace("module.", ""): v ...}`）。多卡项目交接必踩。
-5. **加载完不验证**：只 `load_state_dict` 不跑 eval，buffer 丢了也不知道（第九节那个 0.4965 → 0.6383 就这么来的）。
+5. **加载完不验证**：只 `load_state_dict` 不跑 eval，buffer 丢了也不知道（第九节那个 0.6596 → 0.5887 就这么来的）。
 
 ---
 
@@ -675,17 +678,20 @@ def task5(dev, tl, vl):
     #   提示：buffer 名字以 running_mean / running_var / num_batches_tracked 结尾，用字典推导过滤掉
     #        过滤后剩 14 个 key
     #   期望：len(only_params) == 14
-    # only_params = ...
+    only_params = {k: v for k, v in full.items()
+                   if not (k.endswith("running_mean") or k.endswith("running_var")
+                           or k.endswith("num_batches_tracked"))}
 
     m_full = SmallCNN().to(dev)
     m_full.load_state_dict(full)         # 完整加载：26 项全对上，strict=True 也不会报
-    print(f"  完整 state_dict -> {evaluate(m_full, vl, crit, dev)[1]:.4f}")   # 期望 0.4965
+    print(f"  完整 state_dict -> {evaluate(m_full, vl, crit, dev)[1]:.4f}")   # 期望 0.6596（探针训 6 轮）
 
     # 空9：把 only_params 灌进一个新模型（缺 key 会被 strict 拦下，所以必须传 strict=False）
-    #   期望：只加载参数 → 0.6383，正好等于"全猜狗"基线（val 里狗占 90/141）
+    #   期望：只加载参数 → 0.5887，**比全猜狗基线 0.6383 还低**
     #   为什么：eval 时 BN 只用 running stats，现在它还是初始值（mean=0, var=1），
     #          前面几层卷积输出被归一化歪了，模型等于不认图 —— 权重"看起来在"，模型"实际上是坏的"
     m_par = SmallCNN().to(dev)
+    m_par.load_state_dict(only_params, strict=False)
     print(f"  只加载参数      -> {evaluate(m_par, vl, crit, dev)[1]:.4f}")
 
 

@@ -1,0 +1,63 @@
+device: cuda
+数据: 613 141 | 参数: 97938
+
+--- 任务 1: state_dict 解剖 ---
+  state_dict 共 26 项 = 14 个参数张量 + 12 个 buffer 张量
+  标量元素: 97938 参数 + 484 buffer
+  buffer 名单: ['features.0.1.running_mean', 'features.0.1.running_var', 'features.0.1.num_batches_tracked', 'features.1.1.running_mean', 'features.1.1.running_var', 'features.1.1.num_batches_tracked', 'features.2.1.running_mean', 'features.2.1.running_var', 'features.2.1.num_batches_tracked', 'features.3.1.running_mean', 'features.3.1.running_var', 'features.3.1.num_batches_tracked']
+
+--- 任务 2: 三种保存方式的文件大小 ---
+  A state_dict        393.4 KB
+  B 整个模型对象       399.6 KB
+  C checkpoint       1170.5 KB
+
+--- 任务 3: 断点续训 A/B/C ---
+  A 一次跑 4 轮                  ep1: tr_loss 0.710 / val_acc 0.3688
+  A 一次跑 4 轮                  ep2: tr_loss 0.689 / val_acc 0.6241
+  A 一次跑 4 轮                  ep3: tr_loss 0.671 / val_acc 0.6454
+  A 一次跑 4 轮                  ep4: tr_loss 0.666 / val_acc 0.6170
+  A 权重模 18.016
+  B 前 2 轮                    ep1: tr_loss 0.710 / val_acc 0.3688
+  B 前 2 轮                    ep2: tr_loss 0.689 / val_acc 0.6312
+  B 续 2 轮                    ep1: tr_loss 0.674 / val_acc 0.6241
+  B 续 2 轮                    ep2: tr_loss 0.667 / val_acc 0.6809
+  B 权重模 18.017
+  C 前 2 轮                    ep1: tr_loss 0.710 / val_acc 0.3688
+  C 前 2 轮                    ep2: tr_loss 0.689 / val_acc 0.6312
+  C 续 2 轮                    ep1: tr_loss 0.688 / val_acc 0.5816
+  C 续 2 轮                    ep2: tr_loss 0.682 / val_acc 0.6454
+  C 权重模 18.092
+  同一断点走一步：带优化器 0.0409  只恢复权重 0.3129  → 7.64 倍
+
+--- 任务 4: load_state_dict 的三种不匹配 ---
+  [1] shape 不匹配: size mismatch for head.2.weight: copying a param with shape torch.Size([3, 128]) from checkpoint, the shape in current model is torch.Size([2, 128]).
+  [2] 2类字典→3类模型（同样是 shape）: size mismatch for head.2.weight: copying a param with shape torch.Size([2, 128]) from checkpoint, the shape in current model is torch.Size([3, 128]).
+  [3] strict=False → _IncompatibleKeys(missing_keys=['head.2.weight', 'head.2.bias'], unexpected_keys=[])
+
+--- 任务 5: 少存 buffer 的后果 ---
+  探针模型 6 轮                   ep1: tr_loss 0.710 / val_acc 0.3688
+  探针模型 6 轮                   ep2: tr_loss 0.689 / val_acc 0.6312
+  探针模型 6 轮                   ep3: tr_loss 0.671 / val_acc 0.6454
+  探针模型 6 轮                   ep4: tr_loss 0.666 / val_acc 0.6170
+  探针模型 6 轮                   ep5: tr_loss 0.662 / val_acc 0.6525
+  探针模型 6 轮                   ep6: tr_loss 0.661 / val_acc 0.6596
+  过滤后 key 数: 14
+  完整 state_dict -> 0.6596
+  只加载参数      -> 0.5887
+
+--- 任务 6: 结论 ---
+
+  结论：
+  1) 存什么：state_dict = 参数(14 项 / 97,938 个) + buffer(12 项 / 484 个)；
+     BN 的 running_mean / running_var / num_batches_tracked 也在里面。
+  2) 存多大：纯权重 393.4 KB（理论 97,938×4B = 382.6 KB）；整个对象 399.6 KB；
+     checkpoint（含 AdamW 双动量）1170.5 KB ≈ 权重 + 2 倍权重。
+  3) 为什么不能存整个对象：torch.save(model) 把"__main__.SmallCNN"这个类路径写进 pickle，
+     换脚本名 / 改类名 / 升级 torch 都加载不回来，且 pickle 可执行任意代码。
+  4) 续训必须存优化器：只恢复权重时，冷启动的 Adam 每参数迈满一步 lr，
+     ‖Δθ‖ = 0.3129 ≈ lr·√N，是带状态那组 0.0412 的 7.59 倍，等于把热身重做一遍。
+  5) 坑：strict=False 只放过缺 key / 多 key，救不了 shape 不匹配；
+     只加载参数不加载 buffer，权重"都在"但 acc 掉到全猜狗基线 0.6383。
+
+
+总耗时 108.4s

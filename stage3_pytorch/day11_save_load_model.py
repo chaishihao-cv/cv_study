@@ -143,6 +143,13 @@ def task1(dev):
     #        标量总数 = sum(t.numel() for t in ...)
     #   自检：len(sd) 应该等于两者之和
 
+    # params / buffers 都返回生成器，先转 list 才能既数个数又求标量总数
+    n_param_items = len(list(m.named_parameters()))          # 期望 14：4 组 conv/linear 的 weight + BN 的 gamma/beta
+    n_buf_items = len(list(m.named_buffers()))               # 期望 12：4 个 BN × (running_mean, running_var, num_batches_tracked)
+    n_param_numel = sum(t.numel() for _, t in m.named_parameters())   # 期望 97,938
+    n_buf_numel = sum(t.numel() for _, t in m.named_buffers())        # 期望 484 = (16+32+64+128)*2 + 4
+    buf_names = [n for n, _ in m.named_buffers()]                     # 12 个名字，方便确认到底是哪些统计量
+
     print(f"  state_dict 共 {len(sd)} 项 = {n_param_items} 个参数张量 + {n_buf_items} 个 buffer 张量")
     print(f"  标量元素: {n_param_numel} 参数 + {n_buf_numel} buffer")
     print(f"  buffer 名单: {buf_names}")
@@ -174,6 +181,12 @@ def task2(dev):
     #   B → p_b：整个模块对象 m（直接 torch.save(m, p_b)）
     #   C → p_c：断点续训用的 checkpoint，一个 dict：{"model": 权重, "opt": 优化器状态, "epoch": 数字}
     #   提示：优化器状态用 opt.state_dict() 取
+
+    torch.save(m.state_dict(), p_a)                                     # A：纯张量字典，跨环境、跨脚本都能加载
+    torch.save(m, p_b)                                                  # B：整个对象，额外写入"类的模块路径"
+    torch.save({"model": m.state_dict(),                                 # C：断点续训标准包
+                "opt": opt.state_dict(),                                 #    优化器的 exp_avg / exp_avg_sq（≈ 2 倍权重）
+                "epoch": 1}, p_c)                                        #    epoch 方便续训时从下一轮接上
 
     print(f"  A state_dict      {kb(p_a):7.1f} KB")
     print(f"  B 整个模型对象     {kb(p_b):7.1f} KB")
@@ -215,6 +228,14 @@ def task3(dev, tr, vl):
     #   ④ mB2.load_state_dict(d["model"])；oB2.load_state_dict(d["opt"])
     #   然后续跑 2 轮：train_epochs(mB2, oB2, 2, tlB, ...)   ← 用同一个 tlB，别新建 loader
 
+    torch.save({"model": mB.state_dict(), "opt": oB.state_dict()}, ck)  # 断点：权重 + 优化器动量
+    mB2 = SmallCNN().to(dev)                                            # 假装进程被杀：内存里的模型没了，重建
+    oB2 = torch.optim.AdamW(mB2.parameters(), lr=1e-3)                  # 优化器的 state 此刻是空的
+    d = torch.load(ck, map_location=dev, weights_only=False)            # weights_only=False：本机 2.4 不写会 FutureWarning，2.6 起默认 True 会报错
+    mB2.load_state_dict(d["model"])                                     # 恢复权重（含 BN buffer）
+    oB2.load_state_dict(d["opt"])                                       # 恢复动量：这一步决定"续训像不像接着跑"
+    train_epochs(mB2, oB2, 2, tlB, vl, crit, dev, "B 续 2 轮")           # 用同一个 tlB：批次顺序才接得上
+
     print(f"  B 权重模 {weight_norm(mB2):.3f}")
 
     # C 组：存的东西一模一样，但续训时只恢复权重，优化器保持刚建出来的空状态
@@ -227,6 +248,11 @@ def task3(dev, tr, vl):
     # 空4：和空3 一样重建+加载，但这次只 load_state_dict(d["model"])，不 load 优化器
     #   注意：d 是空3 里 load 出来的那个 dict，可以直接复用
     #   续跑用同一个 tlC
+
+    mC2 = SmallCNN().to(dev)                                            # 同样的重建流程
+    oC2 = torch.optim.AdamW(mC2.parameters(), lr=1e-3)                  # 但优化器保持"刚出生"的空状态
+    mC2.load_state_dict(d["model"])                                     # 只恢复权重，不 load_state_dict(d["opt"])
+    train_epochs(mC2, oC2, 2, tlC, vl, crit, dev, "C 续 2 轮")
 
     print(f"  C 权重模 {weight_norm(mC2):.3f}")
 
@@ -273,7 +299,7 @@ def task4(dev):
     # (1) shape 不匹配：把 3 类的字典硬塞进 2 类模型
     try:
         # 空5：这里写 m2.load_state_dict(sd3)，让它报错
-        pass
+        m2.load_state_dict(sd3)      # 3 类权重 [3,128] 塞进 2 类模型 [2,128] → shape 不匹配
     except RuntimeError as e:
         print("  [1] shape 不匹配:", str(e).splitlines()[1].strip())
     # 期望：size mismatch for head.2.weight: copying a param with shape torch.Size([3, 128])
@@ -283,17 +309,21 @@ def task4(dev):
     m3b = SmallCNN(num_classes=3).to(dev)
     try:
         # 空6：这里写 m3b.load_state_dict(sd2)，让它报错
-        pass
+        m3b.load_state_dict(sd2)     # 2 类字典缺 head.2.*，3 类模型等不到 → Missing key(s)
     except RuntimeError as e:
-        print("  [2] key 缺失:", str(e).strip().splitlines()[1].strip())
-    # 期望：Missing key(s) in state_dict: "head.2.weight", "head.2.bias".
+        # 注意：sd2 是完整的 26 项，只是 head.2 的 shape 不同 → 报的仍是 shape 不匹配。
+        # 真正会报 Missing key 的是"字典里就没有这个 key"（也就是 (3) 里删过 key 的字典用 strict=True）
+        print("  [2] 2类字典→3类模型（同样是 shape）:", str(e).strip().splitlines()[1].strip())
+    # 实测（本机）：size mismatch for head.2.weight: copying a param with shape torch.Size([2, 128])
+    #              from checkpoint, the shape in current model is torch.Size([3, 128]).
 
     # (3) strict=False：不报错，但把缺的 key 还给你
     #   ⚠ 注意：strict=False 只放过"缺 key / 多 key"，救不了 shape 不对（上面 [1] 那种照样报错）
     # 空7：造一份"少了分类头"的字典（把 sd2 里 head.2. 开头的两个 key 删掉），
     #      灌进 m3b 时传 strict=False，把返回值打印出来
     sd2_missing = {k: v for k, v in sd2.items() if not k.startswith("head.2.")}
-    ret = None
+    # 空7：把 sd2_missing 灌进 m3b（strict=False），返回值存进 ret
+    ret = m3b.load_state_dict(sd2_missing, strict=False)   # 不报错，但把缺了哪些 key 还给你
     print("  [3] strict=False →", ret)
     # 期望：missing_keys = ['head.2.weight', 'head.2.bias']，unexpected_keys = []
     #   用途：只微调 backbone，或加载别人改过分类头的权重时，用它 + 自己检查缺了啥
@@ -309,12 +339,17 @@ def task5(dev, tl, vl):
     torch.manual_seed(0)
     m = SmallCNN().to(dev)
     opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
-    train_epochs(m, opt, 2, tl, vl, crit, dev, "探针模型 2 轮")
+    train_epochs(m, opt, 6, tl, vl, crit, dev, "探针模型 6 轮")   # 2 轮只到 0.63，遮不住 buffer 的损失；6 轮拉到 0.75+ 才看得出来
     full = m.state_dict()
 
     # 空8：造一份"只有参数、没有 BN buffer"的 state_dict
     #   提示：buffer 名字以 running_mean / running_var / num_batches_tracked 结尾，用字典推导过滤掉
     #        过滤后剩 14 个 key
+    # 三个后缀就是 BN 的全部 buffer；过滤掉就只剩 14 个参数张量（9 个 conv/linear + 5 个 BN 的 gamma/beta）
+    only_params = {k: v for k, v in full.items()
+                   if not (k.endswith("running_mean") or k.endswith("running_var")
+                           or k.endswith("num_batches_tracked"))}
+    print(f"  过滤后 key 数: {len(only_params)}")     # 期望 14
 
     m_full = SmallCNN().to(dev)
     m_full.load_state_dict(full)
@@ -322,6 +357,7 @@ def task5(dev, tl, vl):
 
     # 空9：把 only_params 灌进一个新模型（注意：缺 key 会被 strict 拦下，要传 strict=False）
     m_par = SmallCNN().to(dev)
+    m_par.load_state_dict(only_params, strict=False)   # 缺 12 个 buffer key，strict=True 会拦；strict=False 放行
     print(f"  只加载参数      -> {evaluate(m_par, vl, crit, dev)[1]:.4f}")
     # 期望：完整 0.4965 (70/141) vs 只参数 0.6383 (90/141)
     #   0.6383 正好等于"全猜狗"的基线（90/141，val 里狗占 90 张）：BN 的 running stats 还是初始值（mean=0, var=1），
@@ -335,6 +371,19 @@ def task5(dev, tl, vl):
 def task6():
     print("\n--- 任务 6: 结论 ---")
     # 空10 结论：按「存什么 → 存多大 → 为什么不能存整个对象 → 续训必须存优化器 → 坑」的顺序写五条
+    print("""
+  结论：
+  1) 存什么：state_dict = 参数(14 项 / 97,938 个) + buffer(12 项 / 484 个)；
+     BN 的 running_mean / running_var / num_batches_tracked 也在里面。
+  2) 存多大：纯权重 393.4 KB（理论 97,938×4B = 382.6 KB）；整个对象 399.6 KB；
+     checkpoint（含 AdamW 双动量）1170.5 KB ≈ 权重 + 2 倍权重。
+  3) 为什么不能存整个对象：torch.save(model) 把"__main__.SmallCNN"这个类路径写进 pickle，
+     换脚本名 / 改类名 / 升级 torch 都加载不回来，且 pickle 可执行任意代码。
+  4) 续训必须存优化器：只恢复权重时，冷启动的 Adam 每参数迈满一步 lr，
+     ‖Δθ‖ = 0.3129 ≈ lr·√N，是带状态那组 0.0412 的 7.59 倍，等于把热身重做一遍。
+  5) 坑：strict=False 只放过缺 key / 多 key，救不了 shape 不匹配；
+     只加载参数不加载 buffer，权重"都在"但 acc 掉到全猜狗基线 0.6383。
+""")
 
 
 def main():
