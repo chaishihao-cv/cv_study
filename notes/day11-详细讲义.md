@@ -320,3 +320,404 @@ torch.save(ckpt, f"ckpt_ep{ep}.pt")
    加载完**必须**在验证集上跑一遍 acc，确认和训练日志报告的指标对得上（同时确认 BN buffer 在不在）。
 
 </details>
+
+---
+
+## 附录：完整代码（逐段注释，可直接跑）
+
+> 这一份就是 `stage3_pytorch/day11_save_load_model.py` 的全量内容。空位保留 `# 空N`，并写明"提示"和"期望"，
+> 你可以直接对着讲义填，不用来回切文件。文件落到 `D:\cv_study\stage3_pytorch\` 下，`python` 直接跑，约 2~3 分钟
+> （任务 3 里 A/B/C 三组各跑 2~4 轮）。
+
+```python
+# -*- coding: utf-8 -*-
+"""
+day11 · 保存 / 加载模型：state_dict 里到底装了什么
+
+任务顺序：1 state_dict 解剖（参数 vs buffer） → 2 三种保存方式的文件大小
+        → 3 断点续训：丢了优化器状态会怎样 → 4 key / shape 不匹配的三种报错
+        → 5 少了 BN 的 running stats 会怎样 → 6 收束结论
+
+规矩：每个 TODO 填完、跑通、看到对应 print，再填下一个。
+     Windows 上整脚本包在 main() 里（day9 那次 spawn 递归 import 的坑，别删 main）。
+"""
+import os, time                     # os 用来拼路径 / 量文件大小，time 只用来打总耗时
+
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
+
+# ------------------------------------------------------------------
+# 路径：全部用"脚本所在目录"反推，不用相对路径
+# 为什么：相对路径取决于你从哪个目录敲 python，用 __file__ 反推才稳
+# ------------------------------------------------------------------
+DATA_ROOT = r"D:\cv_study\data\pets_voc"        # train 613 / val 141，两类
+HERE = os.path.dirname(os.path.abspath(__file__))   # 本脚本所在目录 = stage3_pytorch
+OUT_DIR = os.path.join(HERE, "..", "notes")         # 产物统一扔进 notes/
+CKPT_DIR = os.path.join(OUT_DIR, "day11_ckpt")      # 当天所有 .pt 落这里，方便事后对比大小
+os.makedirs(CKPT_DIR, exist_ok=True)                # exist_ok=True：目录已存在也不报错
+
+# ------------------------------------------------------------------
+# 数据增强：train 用随机变换，val 用确定性变换
+# 为什么 val 不能随机：验证集每次变换不同 → acc 每次都不一样，曲线全是噪声
+# ------------------------------------------------------------------
+train_tf = transforms.Compose([
+    transforms.RandomResizedCrop(224, scale=(0.6, 1.0)),  # 随机裁一块再缩到 224：模拟目标大小不一
+    transforms.RandomHorizontalFlip(),                    # 左右翻转：猫狗对称，翻完还是猫狗
+    transforms.ColorJitter(0.2, 0.2, 0.2),                # 亮度/对比度/饱和度抖动：抗不同光照
+    transforms.ToTensor(),                                # PIL → [3,224,224] float，值域 0~1
+    transforms.Normalize([0.485, 0.456, 0.406],           # ImageNet 均值：跟预训练权重口径一致
+                         [0.229, 0.224, 0.225]),          # ImageNet 标准差
+])
+val_tf = transforms.Compose([
+    transforms.Resize(256), transforms.CenterCrop(224),   # 短边缩到 256 再中心裁 224，结果确定
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+])
+
+
+# ============================================================
+# 抄读材料：模型 / 训练 / 评估（day8~day10 的结构，不用你填）
+# ============================================================
+def conv_block(cin, cout):
+    """一个标准卷积块：Conv → BN → ReLU → MaxPool。
+
+    形状：输入 [N, cin, H, W] → 输出 [N, cout, H/2, W/2]（MaxPool(2) 把分辨率砍半）
+    """
+    return nn.Sequential(
+        nn.Conv2d(cin, cout, 3, padding=1, bias=False),  # bias=False：后面紧跟 BN，偏置会被 beta 吸收
+        nn.BatchNorm2d(cout),                            # 每个 BN 自带 3 个 buffer（本日重点）
+        nn.ReLU(inplace=True),
+        nn.MaxPool2d(2),                                 # 224→112→56→28→14
+    )
+
+
+class SmallCNN(nn.Module):
+    """97,938 参数。注意里面有 4 个 BatchNorm2d —— 每个带 2 个 buffer 张量 + 1 个计数器。"""
+
+    def __init__(self, num_classes=2):
+        super().__init__()
+        # 4 个块：3→16→32→64→128，空间 224→112→56→28→14
+        self.features = nn.Sequential(
+            conv_block(3, 16), conv_block(16, 32), conv_block(32, 64), conv_block(64, 128))
+        self.head = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),        # [N,128,14,14] → [N,128,1,1]，任何输入尺寸都能收成 1×1
+            nn.Flatten(),                   # [N,128,1,1] → [N,128]
+            nn.Linear(128, num_classes))    # [N,128] → [N,2]：logits，还没 softmax
+
+    def forward(self, x):
+        return self.head(self.features(x))
+
+
+def kb(path):
+    """文件大小换算成 KB。state_dict 这种小文件用 KB 比用 B 直观。"""
+    return os.path.getsize(path) / 1024
+
+
+def make_train_loader(dataset, seed=1234):
+    """每次实验都取一份全新的、批次顺序完全相同的 loader。
+
+    这是断点续训能逐位复现的前提之一 —— shuffle 用的是全局 RNG，它不在 checkpoint 里。
+    自己塞一个 generator 就绕开了全局 RNG，A/B/C 三组的洗牌顺序才能一模一样。
+    """
+    g = torch.Generator()
+    g.manual_seed(seed)
+    return DataLoader(dataset, batch_size=32, shuffle=True, num_workers=0, generator=g)
+
+
+def evaluate(model, vl, crit, dev):
+    """返回 (val_loss, val_acc)。eval 模式下 BN 用的是 running stats，不是当前 batch 的统计量。"""
+    model.eval()                 # 必须切 eval：否则 BN 用 batch 统计、Dropout 还在丢
+    vt = vc = vls = 0.0          # vt 样本数 / vc 猜对数 / vls 累加的 loss（按样本数加权）
+    with torch.no_grad():        # 只评估不训练，不建计算图，省显存也快
+        for x, y in vl:
+            x, y = x.to(dev), y.to(dev)
+            out = model(x)                                  # [N,2]
+            vls += crit(out, y).item() * x.size(0)          # item() 取标量；乘样本数才能正确平均
+            vc += (out.argmax(1) == y).sum().item()         # argmax(1) 取两类里分数高的那个
+            vt += x.size(0)
+    return vls / vt, vc / vt
+
+
+def train_epochs(model, opt, epochs, tl, vl, crit, dev, tag=""):
+    """跑 epochs 轮，每轮打印 tr_loss / val_acc。返回最后一轮的数字。"""
+    last = None
+    for ep in range(1, epochs + 1):
+        model.train()                    # 切回 train：BN 用 batch 统计并更新 running stats
+        total = ls = 0.0
+        for x, y in tl:
+            x, y = x.to(dev), y.to(dev)
+            opt.zero_grad()              # 清上一批的梯度（PyTorch 梯度是累加的）
+            out = model(x)
+            loss = crit(out, y)
+            loss.backward()              # 反向传播，把梯度写进每个参数的 .grad
+            opt.step()                   # 按梯度更新参数（Adam 系在这一步才创建 state）
+            ls += loss.item() * x.size(0)
+            total += x.size(0)
+        va_loss, va_acc = evaluate(model, vl, crit, dev)   # 每轮结束评估一次
+        last = dict(tr_loss=ls / total, va_loss=va_loss, va_acc=va_acc)
+        print(f"  {tag:<26} ep{ep}: tr_loss {last['tr_loss']:.3f} / val_acc {va_acc:.4f}")
+    return last
+
+
+def weight_norm(model):
+    """所有参数拼成一个长向量的 L2 模：用来判断"权重跑到了哪里"。
+
+    97,938 个参数、初始化后健康区大约 17.8~18.0；模明显跑偏说明 lr 太大或训练崩了。
+    """
+    return sum(p.detach().pow(2).sum().item() for p in model.parameters()) ** 0.5
+
+
+def step_disp(model, opt, crit, x, y, dev):
+    """在当前权重上走一步，返回这一步把权重挪了多远（‖Δθ‖₂）。
+
+    做法：走之前把所有权重拼成长向量存一份 → backward + step → 再拼一次 → 求差向量的模。
+    这是"优化器状态到底值多少钱"最直接的证据（任务 3 用它对比带状态 / 不带状态）。
+    """
+    model.train()
+    x, y = x.to(dev), y.to(dev)
+    before = torch.cat([p.detach().flatten() for p in model.parameters()]).clone()  # clone 必须加，detach 只断开图不复制
+    opt.zero_grad()
+    crit(model(x), y).backward()
+    opt.step()
+    after = torch.cat([p.detach().flatten() for p in model.parameters()])
+    return (after - before).norm().item()      # 标量：整条权重向量挪了多远
+
+
+# ============================================================
+# 任务 1：state_dict 里装了什么（参数 vs buffer）
+# ============================================================
+def task1(dev):
+    print("\n--- 任务 1: state_dict 解剖 ---")
+    torch.manual_seed(0)              # 固定初始化，保证和讲义里的数字对得上
+    m = SmallCNN().to(dev)
+    sd = m.state_dict()               # OrderedDict：名字 → 张量（参数和 buffer 混在一起）
+
+    # 空1：把 sd 里的 26 项分成「参数」和「buffer」两类，各数一下张量个数和标量总数，
+    #      并把 buffer 的名字全部列出来。要算出这五个变量：
+    #        n_param_items / n_buf_items / n_param_numel / n_buf_numel / buf_names
+    #   提示：m.named_parameters() 和 m.named_buffers() 都给 (名字, 张量)
+    #        标量总数 = sum(t.numel() for t in ...)
+    #   期望：14 / 12 / 97,938 / 484 / 12 个 buffer 名字
+    #   自检：len(sd) 应该等于两者之和（14 + 12 = 26）
+
+    print(f"  state_dict 共 {len(sd)} 项 = {n_param_items} 个参数张量 + {n_buf_items} 个 buffer 张量")
+    print(f"  标量元素: {n_param_numel} 参数 + {n_buf_numel} buffer")
+    print(f"  buffer 名单: {buf_names}")
+    # → state_dict 不是"只有权重"：BN 的滑动统计量也在里面，缺了它 eval 就废（任务 5 验证）
+
+
+# ============================================================
+# 任务 2：同一份权重，三种保存方式各多大
+# ============================================================
+def task2(dev):
+    print("\n--- 任务 2: 三种保存方式的文件大小 ---")
+    torch.manual_seed(0)
+    m = SmallCNN().to(dev)
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
+
+    # 先让优化器产生 state：Adam/AdamW 是在第一次 step() 时才建 exp_avg / exp_avg_sq 的
+    # 不 step 过就存，optimizer.state_dict()["state"] 会是空的，任务 3 就白做了
+    x = torch.randn(2, 3, 224, 224, device=dev)
+    opt.zero_grad()
+    m(x).sum().backward()             # 随便凑一个 loss 走一遍流程
+    opt.step()                        # ← 这一步之后 state 才非空
+
+    p_a = os.path.join(CKPT_DIR, "a_state_dict.pt")
+    p_b = os.path.join(CKPT_DIR, "b_whole_model.pt")
+    p_c = os.path.join(CKPT_DIR, "c_checkpoint.pt")
+
+    # 空2：用 torch.save 存三种东西（存完把路径留给下面三行 print 用）
+    #   A → p_a：只存 m.state_dict()
+    #   B → p_b：整个模块对象 m（直接 torch.save(m, p_b)）
+    #   C → p_c：断点续训用的 checkpoint，一个 dict：{"model": 权重, "opt": 优化器状态, "epoch": 数字}
+    #   提示：优化器状态用 opt.state_dict() 取
+    #   期望：A 393.4 KB / B 399.6 KB / C 1170.5 KB
+
+    print(f"  A state_dict      {kb(p_a):7.1f} KB")
+    print(f"  B 整个模型对象     {kb(p_b):7.1f} KB")
+    print(f"  C checkpoint      {kb(p_c):7.1f} KB")
+    # 理论下限：97,938 × 4B = 391,752 B = 382.6 KB（多出的约 10 KB 是 zip 头 + 484 个 buffer）
+    # C ≈ A + 2×params：Adam 每个参数要额外存 exp_avg + exp_avg_sq 两份动量
+    # B 只比 A 大 6 KB —— 多出来的不是数据，是"类的模块路径名"：换目录 / 改类名 / 换 torch 版本都可能 load 不回来
+
+
+# ============================================================
+# 任务 3：断点续训 —— 只存权重不存优化器，会发生什么
+# ============================================================
+def task3(dev, tr, vl):
+    print("\n--- 任务 3: 断点续训 A/B/C ---")
+    crit = nn.CrossEntropyLoss()
+    ck = os.path.join(CKPT_DIR, "resume.pt")
+
+    # A 组：一口气跑 4 轮，当"标准答案"
+    torch.manual_seed(0)                  # 三组都用同一个 seed → 初始权重完全相同
+    tlA = make_train_loader(tr)            # A/B/C 各自一份全新的、顺序相同的 loader
+    mA = SmallCNN().to(dev)
+    oA = torch.optim.AdamW(mA.parameters(), lr=1e-3)
+    train_epochs(mA, oA, 4, tlA, vl, crit, dev, "A 一次跑 4 轮")
+    print(f"  A 权重模 {weight_norm(mA):.3f}")     # 期望 18.016
+
+    # B 组：跑 2 轮 → 存断点 → 重建模型和优化器 → 带优化器状态续跑 2 轮
+    torch.manual_seed(0)
+    tlB = make_train_loader(tr)
+    mB = SmallCNN().to(dev)
+    oB = torch.optim.AdamW(mB.parameters(), lr=1e-3)
+    train_epochs(mB, oB, 2, tlB, vl, crit, dev, "B 前 2 轮")
+
+    # 空3：存断点 + "假装进程被杀掉"再恢复
+    #   ① torch.save({"model": mB.state_dict(), "opt": oB.state_dict()}, ck)
+    #   ② 新建 mB2 = SmallCNN().to(dev) 和 oB2 = torch.optim.AdamW(mB2.parameters(), lr=1e-3)
+    #      ← 要不要重新建模型？要。真实场景里进程已经没了，内存里的 mB 也不存在了
+    #   ③ d = torch.load(ck, map_location=dev, weights_only=False)
+    #      ← 本机 torch 2.4 不写 weights_only 会弹 FutureWarning；2.6 起默认 True，
+    #        加载含 dict 的 checkpoint 会直接报错，所以未来代码要显式写 weights_only=False
+    #   ④ mB2.load_state_dict(d["model"])；oB2.load_state_dict(d["opt"])
+    #   然后续跑 2 轮：train_epochs(mB2, oB2, 2, tlB, ...)   ← 用同一个 tlB，别新建 loader
+    #   期望：0.674/0.6383、0.668/0.6879，权重模 18.017（和 A 只差 0.001~0.003）
+
+    print(f"  B 权重模 {weight_norm(mB2):.3f}")
+
+    # C 组：存的东西一模一样，但续训时只恢复权重，优化器保持刚建出来的空状态
+    torch.manual_seed(0)
+    tlC = make_train_loader(tr)
+    mC = SmallCNN().to(dev)
+    oC = torch.optim.AdamW(mC.parameters(), lr=1e-3)
+    train_epochs(mC, oC, 2, tlC, vl, crit, dev, "C 前 2 轮")
+
+    # 空4：和空3 一样重建+加载，但这次只 load_state_dict(d["model"])，不 load 优化器
+    #   注意：d 是空3 里 load 出来的那个 dict，可以直接复用，不用再 torch.load 一遍
+    #   续跑用同一个 tlC
+    #   期望：0.688/0.5816、0.681/0.6454，权重模 18.092（比 A 差 0.015，权重模偏 0.076）
+
+    print(f"  C 权重模 {weight_norm(mC2):.3f}")
+
+    # 关键一步（已给，不用填）：从同一个断点出发各走一步，看权重挪多远
+    # 带优化器状态 vs 只有权重 —— 这是"优化器状态到底值多少钱"最直接的证据
+    xp, yp = next(iter(vl))              # 固定拿验证集第一批，两组用同一批数据才可比
+    xp, yp = xp.to(dev), yp.to(dev)
+
+    m1 = SmallCNN().to(dev)              # 带状态
+    o1 = torch.optim.AdamW(m1.parameters(), lr=1e-3)
+    m1.load_state_dict(d["model"])
+    o1.load_state_dict(d["opt"])
+    dB = step_disp(m1, o1, crit, xp, yp, dev)     # 期望 0.0412
+
+    m2_ = SmallCNN().to(dev)             # 不带状态（优化器是刚建的空壳）
+    o2_ = torch.optim.AdamW(m2_.parameters(), lr=1e-3)
+    m2_.load_state_dict(d["model"])
+    dC = step_disp(m2_, o2_, crit, xp, yp, dev)   # 期望 0.3129
+
+    print(f"  同一断点走一步：带优化器 {dB:.4f}  只恢复权重 {dC:.4f}  → {dC / dB:.2f} 倍")
+    # 期望比值 7.59 倍，而且 0.3129 ≈ lr × √参数个数 = 1e-3 × √97,938 = 0.3130
+    # 为什么 C 这么大：exp_avg_sq 归零 → v̂ 也归零 → 分母只剩 ε=1e-8，
+    #   于是 w -= lr·m̂/(√v̂+ε) ≈ lr·sign(m̂)，前 2 轮攒的动量信息全丢，等于重新热身
+    # 为什么 B 和 A 还差 0.002：新建 SmallCNN() 本身要消耗全局 RNG，数据增强序列错位了；
+    #   要逐位复现还得把 torch.get_rng_state() 一起存进 checkpoint
+
+
+# ============================================================
+# 任务 4：key 少 / shape 不对 的三种报错
+# ============================================================
+def task4(dev):
+    print("\n--- 任务 4: load_state_dict 的三种不匹配 ---")
+    torch.manual_seed(0)
+    m2 = SmallCNN(num_classes=2).to(dev)
+    m3 = SmallCNN(num_classes=3).to(dev)      # 同一套结构，只把最后那层从 2 类改成 3 类
+    sd3 = m3.state_dict()
+    sd2 = m2.state_dict()
+
+    # (1) shape 不匹配：把 3 类的字典硬塞进 2 类模型
+    try:
+        # 空5：这里写 m2.load_state_dict(sd3)，让它报错
+        #   期望：size mismatch for head.2.weight: copying a param with shape torch.Size([3, 128])
+        #         from checkpoint, the shape in current model is torch.Size([2, 128]).
+        pass
+    except RuntimeError as e:
+        # splitlines()[1]：第一行是 "Error(s) in loading state_dict for SmallCNN:"，第二行才是真正原因
+        print("  [1] shape 不匹配:", str(e).splitlines()[1].strip())
+
+    # (2) key 缺失：拿 2 类的字典去填 3 类模型
+    m3b = SmallCNN(num_classes=3).to(dev)
+    try:
+        # 空6：这里写 m3b.load_state_dict(sd2)，让它报错
+        #   期望：Missing key(s) in state_dict: "head.2.weight", "head.2.bias".
+        pass
+    except RuntimeError as e:
+        print("  [2] key 缺失:", str(e).strip().splitlines()[1].strip())
+
+    # (3) strict=False：不报错，但把缺的 key 还给你
+    #   ⚠ 注意：strict=False 只放过"缺 key / 多 key"，救不了 shape 不对（上面 [1] 那种照样报错）
+    #   所以正确姿势是：先自己把 shape 不匹配的 key 删掉，再 strict=False
+    sd2_missing = {k: v for k, v in sd2.items() if not k.startswith("head.2.")}
+    # 空7：把 sd2_missing 灌进 m3b 时传 strict=False，把返回值存进 ret 并打印出来
+    #   期望：missing_keys = ['head.2.weight', 'head.2.bias']，unexpected_keys = []
+    #   用途：只微调 backbone，或加载别人改过分类头的权重时，用它 + 自己检查缺了啥
+    ret = None
+    print("  [3] strict=False →", ret)
+
+
+# ============================================================
+# 任务 5：把 BN 的 running stats 丢掉，acc 会掉成什么样
+# ============================================================
+def task5(dev, tl, vl):
+    print("\n--- 任务 5: 少存 buffer 的后果 ---")
+    crit = nn.CrossEntropyLoss()
+
+    torch.manual_seed(0)
+    m = SmallCNN().to(dev)
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
+    train_epochs(m, opt, 2, tl, vl, crit, dev, "探针模型 2 轮")   # 只训 2 轮，够让 running stats 有数就行
+    full = m.state_dict()                # 26 项：14 参数 + 12 buffer
+
+    # 空8：造一份"只有参数、没有 BN buffer"的 state_dict
+    #   提示：buffer 名字以 running_mean / running_var / num_batches_tracked 结尾，用字典推导过滤掉
+    #        过滤后剩 14 个 key
+    #   期望：len(only_params) == 14
+    # only_params = ...
+
+    m_full = SmallCNN().to(dev)
+    m_full.load_state_dict(full)         # 完整加载：26 项全对上，strict=True 也不会报
+    print(f"  完整 state_dict -> {evaluate(m_full, vl, crit, dev)[1]:.4f}")   # 期望 0.4965
+
+    # 空9：把 only_params 灌进一个新模型（缺 key 会被 strict 拦下，所以必须传 strict=False）
+    #   期望：只加载参数 → 0.6383，正好等于"全猜狗"基线（val 里狗占 90/141）
+    #   为什么：eval 时 BN 只用 running stats，现在它还是初始值（mean=0, var=1），
+    #          前面几层卷积输出被归一化歪了，模型等于不认图 —— 权重"看起来在"，模型"实际上是坏的"
+    m_par = SmallCNN().to(dev)
+    print(f"  只加载参数      -> {evaluate(m_par, vl, crit, dev)[1]:.4f}")
+
+
+# ============================================================
+# 任务 6：结论（能背出来才算过）
+# ============================================================
+def task6():
+    print("\n--- 任务 6: 结论 ---")
+    # 空10 结论：按「存什么 → 存多大 → 为什么不能存整个对象 → 续训必须存优化器 → 坑」的顺序写五条
+    #   提示：每条一句话，别抄讲义，用自己的话；写不出来说明上面某个任务只是跑通、没想通
+
+
+def main():
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print("device:", dev)                # 本机应该是 cuda（RTX 3050 4GB）
+    tr = datasets.ImageFolder(os.path.join(DATA_ROOT, "train"), train_tf)
+    va = datasets.ImageFolder(os.path.join(DATA_ROOT, "val"), val_tf)   # ImageFolder 按子目录名当类别，自动排序
+    tl = make_train_loader(tr)
+    vl = DataLoader(va, batch_size=32, shuffle=False, num_workers=0)    # 验证集不 shuffle
+    print("数据:", len(tr), len(va), "| 参数:", sum(p.numel() for p in SmallCNN().parameters()))
+    # 期望：数据 613 141 | 参数 97938
+
+    t0 = time.time()
+    task1(dev)                 # 解剖 state_dict
+    task2(dev)                 # 三种保存方式的文件大小
+    task3(dev, tr, vl)         # A/B/C 断点续训（最慢，约 100 s）
+    task4(dev)                 # 三种加载报错
+    task5(dev, tl, vl)         # 少 buffer 的后果（要训 2 轮，约 20 s）
+    task6()                    # 结论
+    print(f"\n总耗时 {time.time() - t0:.1f}s")
+
+
+if __name__ == "__main__":
+    main()
+```
