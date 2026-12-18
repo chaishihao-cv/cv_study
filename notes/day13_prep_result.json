@@ -1,0 +1,111 @@
+{
+  "params": {
+    "total_1000": 11689512,
+    "fc_1000": 513000,
+    "total_2": 11177538,
+    "fc_2": 1026,
+    "backbone": 11176512
+  },
+  "bn_effect": {
+    "train_run1": [
+      0.2256,
+      0.7744
+    ],
+    "train_run2": [
+      0.2256,
+      0.7744
+    ],
+    "eval_mode": [
+      0.0723,
+      0.9277
+    ]
+  },
+  "A_scratch_lr3e4": {
+    "hist": [
+      {
+        "ep": 1,
+        "tr_loss": 1.355,
+        "va_acc": 0.3617
+      },
+      {
+        "ep": 2,
+        "tr_loss": 0.6921,
+        "va_acc": 0.6383
+      },
+      {
+        "ep": 3,
+        "tr_loss": 0.69,
+        "va_acc": 0.6383
+      }
+    ],
+    "sec": 12.6,
+    "trainable": 11177538,
+    "total": 11177538
+  },
+  "B_head_only": {
+    "hist": [
+      {
+        "ep": 1,
+        "tr_loss": 0.473,
+        "va_acc": 0.8156
+      },
+      {
+        "ep": 2,
+        "tr_loss": 0.2785,
+        "va_acc": 0.8511
+      },
+      {
+        "ep": 3,
+        "tr_loss": 0.2402,
+        "va_acc": 0.8369
+      }
+    ],
+    "sec": 11.7,
+    "trainable": 1026,
+    "total": 11177538
+  },
+  "C_finetune_lr1e4": {
+    "hist": [
+      {
+        "ep": 1,
+        "tr_loss": 0.4618,
+        "va_acc": 0.7943
+      },
+      {
+        "ep": 2,
+        "tr_loss": 0.2364,
+        "va_acc": 0.8511
+      },
+      {
+        "ep": 3,
+        "tr_loss": 0.1282,
+        "va_acc": 0.8723
+      }
+    ],
+    "sec": 12.2,
+    "trainable": 10494466,
+    "total": 11177538
+  },
+  "D_finetune_lr1e3": {
+    "hist": [
+      {
+        "ep": 1,
+        "tr_loss": 0.8258,
+        "va_acc": 0.3617
+      },
+      {
+        "ep": 2,
+        "tr_loss": 0.6923,
+        "va_acc": 0.6383
+      },
+      {
+        "ep": 3,
+        "tr_loss": 0.6908,
+        "va_acc": 0.6383
+      }
+    ],
+    "sec": 12.1,
+    "trainable": 10494466,
+    "total": 11177538
+  }
+}
