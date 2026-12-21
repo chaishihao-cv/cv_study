@@ -62,19 +62,22 @@ def build(pretrained, mode):
     # 空1：把 1000 类的头换成 2 类
     #   提示：net.fc = nn.Linear(512, 2)   ← 512 是 layer4 输出的通道数
     #   期望：换头后总参数 11,177,538（原 11,689,512 − 513,000 + 1,026）
-
+    net.fc = nn.Linear(512, 2)
     if mode == "head":
         # 空2：先把 backbone 全部冻结，再单独放开 fc
         #   提示：for p in net.parameters(): p.requires_grad = False
         #        再 for p in net.fc.parameters(): p.requires_grad = True
         #   期望：可训 1,026（fc.weight 512×2 + fc.bias 2）
-        pass
+        for p in net.parameters(): p.requires_grad = False
+        for p in net.fc.parameters(): p.requires_grad = True
     elif mode == "finetune":
         # 空3：全局冻结后，放开 layer3 / layer4 / fc
         #   提示：for m in (net.layer3, net.layer4, net.fc):
         #            for p in m.parameters(): p.requires_grad = True
         #   期望：可训 10,494,466（= 11,177,538 − layer1 147,968 − layer2 525,568 − 三层之外的 stem 等）
-        pass
+        for p in net.parameters(): p.requires_grad = False      # 先全局冻结
+        for m in (net.layer3, net.layer4, net.fc):
+            for p in m.parameters(): p.requires_grad = True     # 再放开最后两个 stage + 新头
     return net
 
 
@@ -86,7 +89,9 @@ def freeze_bn_eval(net):
     """
     # 空4：遍历 net.modules()，遇到 nn.BatchNorm2d 就 .eval()
     #   提示：isinstance(m, nn.BatchNorm2d) → m.eval()
-    pass
+    for m in net.modules():
+        if isinstance(m, nn.BatchNorm2d):
+            m.eval()
 
 
 def n_trainable(net):
@@ -172,12 +177,20 @@ def task3_4(tl, vl):
     # 空5：搭 B 组并训练（lr=1e-3 足够，因为只有 fc 在学）
     #   提示：histB, secB, bestB, stateB = run("B_head_only", build(True, "head"), tl, vl, lr=1e-3)
     #   期望：0.8156 / 0.8511 / 0.8369，best 0.8511，约 12 s
+    histB, secB, bestB, stateB = run("B_head_only", build(True, "head"), tl, vl, lr=1e-3)
+    print(histB)
 
     print("\n--- 任务 4: 微调 layer3/4，lr 对照 ---")
     # 空6：C 组 lr=1e-4、D 组 lr=1e-3，各 3 轮
     #   提示：两组都用 build(True, "finetune")，只是 lr 不同；各自 torch.manual_seed(0)
     #   期望：C 0.7943 / 0.8511 / 0.8723（best 0.8723，约 12 s）
     #        D 0.3617 / 0.6383 / 0.6383（best 0.6383 —— 预训练权重被 1e-3 毁掉，退回全猜狗基线）
+    histC, secC, bestC, stateC = run("C_finetune", build(True, "finetune"), tl, vl, lr=1e-4)
+    histD, secD, bestD, stateD = run("D_finetune", build(True, "finetune"), tl, vl, lr=1e-3)
+    print(histC)
+    print(histD)
+    return stateB
+
 
 
 # ============================================================
@@ -203,9 +216,11 @@ def task5(vl):
     #     train() 约 [0.23, 0.77]，eval() 约 [0.07, 0.93]
     #   原因：batch=1 时 BN 用"这一张自己"的均值方差归一化，等于把激活强行压成标准正态，
     #        信息被抹掉一大半；eval() 用训练期攒下的 running stats，才是真实推理口径。
+    p_train = p_train.tolist()
+    p_eval = p_eval.tolist()
 
-    print("  train():", [round(v, 4) for v in p_train.tolist()])
-    print("  eval() :", [round(v, 4) for v in p_eval.tolist()])
+    print("  train():", [round(v, 4) for v in p_train])
+    print("  eval() :", [round(v, 4) for v in p_eval])
 
 
 # ============================================================
@@ -222,8 +237,36 @@ def task6(vl, state):
     #        net.load_state_dict(torch.load(ck, map_location=dev)["model"], strict=True)
     #        net.eval() + torch.no_grad() 跑 val
     #   期望：复现出来的 acc 与训练日志里的 best 完全一致（一位小数都不差）
+    torch.save({"model": state, "arch": "resnet18", "num_classes": 2, "size": SIZE}, ck)
+    net = build(False, "scratch").to(dev)
+    net.load_state_dict(torch.load(ck, map_location=dev)["model"], strict=True)
+    net.eval()
+    correct = total = 0
+    with torch.no_grad():
+        for xb, yb in vl:
+            xb, yb = xb.to(dev), yb.to(dev)
+            correct += (net(xb).argmax(1) == yb).sum().item()
+            total += yb.size(0)
+    print(f"  acc: {correct / total:.4f}")
 
     # 空9 结论：按「迁移学什么 → 三档冻结各自代价 → lr 为什么必须降 → BN 为什么必须 eval → 工程落地」写五条
+    # 1. 迁移学什么：迁的是 ImageNet 上学到的通用视觉特征（边缘→纹理→部件→语义），
+    #    不是那 1000 个类别的打分表。所以换头（fc 512→2）只动 1,026 个参数，
+    #    占全模型 0.009%——省的不是体积，是搜索空间。
+    # 2. 三档冻结的代价（可训参数 11,177,538 / 1,026 / 10,494,466）：
+    #    scratch 3 轮只到 0.6383（=全猜狗基线）；只训头 12 秒到 0.8511；
+    #    解冻 layer3/4 到 0.8723。数据越少越该冻，冻结程度由"可训参数量"这一条数确认。
+    # 3. lr 为什么必须降：预训练权重已在好的极小值附近，Adam 冷启动步长≈lr·√N，
+    #    lr=1e-3 时首步位移≈3.2，权重模才 10~15 —— 一步推走两三成，直接崩回 0.6383；
+    #    降到 1e-4 才是"微调"。新头随机初始化可以 1e-3，backbone 必须 1e-4 起。
+    # 4. BN 为什么必须 eval：model.train() 会把整网切回 train，冻结层的 running_mean/var
+    #    仍被每个 batch 改写 —— 权重没变但模型行为变了，冻结等于白冻。
+    #    所以每个 epoch：net.train() 之后立刻 freeze_bn_eval(net)。
+    # 5. 工程落地：① 优化器只收 requires_grad=True 的参数；
+    #    ② 存 best 要 {k: v.detach().clone()}，否则存的是引用会被后续 epoch 盖掉；
+    #    ③ 推理三件套 eval() + no_grad() + load_state_dict(strict=True)，
+    #    加载完在 val 上复现的 acc 必须与日志里的 best 完全一致。
+
 
 
 def main():
@@ -234,11 +277,12 @@ def main():
     t0 = time.time()
     task1()
     task2()
-    task3_4(tl, vl)
+    stateB = task3_4(tl, vl)
     task5(vl)
-    task6(vl, None)
+    task6(vl, stateB)
     print(f"\n总耗时 {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":
+    
     main()

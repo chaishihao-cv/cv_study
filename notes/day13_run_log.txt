@@ -1,0 +1,39 @@
+device: cuda
+数据: 613 141
+
+--- 任务 1: 换头与参数账 ---
+  1000 类：总 11,689,512 | fc 513,000
+     2 类：总 11,177,538 | fc 1,026 | backbone 11,176,512
+  layer4 占比 75.1%
+
+--- 任务 2: 三种策略的可训参数 ---
+  scratch   可训 11,177,538 / 总 11,177,538  (100.000%)
+  head      可训      1,026 / 总 11,177,538  (0.009%)
+  finetune  可训 10,494,466 / 总 11,177,538  (93.889%)
+
+--- 任务 3: 只训头（B 组）---
+  B_head_only      ep1 tr_loss 0.4463 val_acc 0.7801  3.8s
+  B_head_only      ep2 tr_loss 0.2711 val_acc 0.8369  7.3s
+  B_head_only      ep3 tr_loss 0.2432 val_acc 0.8440  11.3s
+[{'ep': 1, 'tr_loss': 0.4463, 'va_acc': 0.7801}, {'ep': 2, 'tr_loss': 0.2711, 'va_acc': 0.8369}, {'ep': 3, 'tr_loss': 0.2432, 'va_acc': 0.844}]
+
+--- 任务 4: 微调 layer3/4，lr 对照 ---
+  C_finetune       ep1 tr_loss 0.4214 val_acc 0.8865  4.2s
+  C_finetune       ep2 tr_loss 0.1863 val_acc 0.8156  8.3s
+  C_finetune       ep3 tr_loss 0.1173 val_acc 0.8085  12.4s
+  D_finetune       ep1 tr_loss 0.7964 val_acc 0.6383  4.3s
+  D_finetune       ep2 tr_loss 0.6964 val_acc 0.6383  8.4s
+  D_finetune       ep3 tr_loss 0.6927 val_acc 0.6383  12.5s
+[{'ep': 1, 'tr_loss': 0.4214, 'va_acc': 0.8865}, {'ep': 2, 'tr_loss': 0.1863, 'va_acc': 0.8156}, {'ep': 3, 'tr_loss': 0.1173, 'va_acc': 0.8085}]
+[{'ep': 1, 'tr_loss': 0.7964, 'va_acc': 0.6383}, {'ep': 2, 'tr_loss': 0.6964, 'va_acc': 0.6383}, {'ep': 3, 'tr_loss': 0.6927, 'va_acc': 0.6383}]
+
+--- 任务 5: 同一张图，train() 与 eval() 的预测 ---
+  train(): [0.5272, 0.4728]
+  eval() : [0.4955, 0.5045]
+
+--- 任务 6: 存 best 并用推理三件套复现 ---
+D:\cv_study\stage3_pytorch\day13_resnet_finetune.py:242: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  net.load_state_dict(torch.load(ck, map_location=dev)["model"], strict=True)
+  acc: 0.8440
+
+总耗时 38.9s
