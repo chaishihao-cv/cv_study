@@ -56,6 +56,8 @@ IoU = inter / (A面积 + B面积 − inter)
 
 **一句话记**：`IoU = 两个框"重合的部分"占"合起来盖住的部分"的比例`。0 = 完全不挨着，1 = 一模一样。
 
+![两个框与交集：max 定左上、min 定右下](../notes/day14_iou_two_box.png)
+
 ### 3.2 手算校准表（代码要跑出来的 6 个数）
 
 | 样例 | 框 A | 框 B | 交集 | 并集 | IoU |
@@ -193,6 +195,8 @@ IoU(cat, dog) = 104922 / 184131 = 0.5698
 | 按类 NMS @0.5（cat 一队、dog 一队） | cat 队只有自己、dog 队只有自己 → **`[0, 1]` 两个都留** |
 
 **错在"把不同类别的框放在一起比 IoU"**：IoU 只能说明"两个框长得像"，不能说明"它们是同一个物体"。猫蹲在狗前面、人抱着猫、人骑着自行车 —— 现实里到处都是这种"不同类别的框高度重叠"。
+
+![001825.jpg：猫整个蹲在狗框里，IoU 0.5698](../notes/day14_001825_catdog.png)
 
 ### 5.2 按类 NMS 怎么写
 
@@ -489,14 +493,31 @@ def box_iou(b1, b2):
     #   期望：box_iou([0,0,10,10], [0,0,10,10]) = 1.0
     #        box_iou([0,0,10,10], [5,5,15,15]) = 0.1429（交集 5×5=25，并集 100+100−25=175）
     #        box_iou([0,0,10,10], [20,20,30,30]) = 0.0
-    ix1, iy1 = max(b1[0], b2[0]), max(b1[1], b2[1])
-    ix2, iy2 = min(b1[2], b2[2]), min(b1[3], b2[3])
-    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
-    inter = iw * ih
+    # ---- 空1：算出两个框的公共矩形（交集） ----
+    # 交集左边界：两个框各有一个左边界，要同时"在 A 里"和"在 B 里"，
+    #             只能从更靠右的那个开始 → max
+    ix1 = max(b1[0], b2[0])
+    # 交集上边界：y 轴向下，取更靠下（数值更大）的那个 → max
+    iy1 = max(b1[1], b2[1])
+    # 交集右边界：不能超出任何一方，只能到更靠左（数值更小）的那个 → min
+    ix2 = min(b1[2], b2[2])
+    # 交集下边界：同理，取更靠上（数值更小）的那个 → min
+    iy2 = min(b1[3], b2[3])
+
+    # 宽/高：右下 − 左上。不相交时这个差是负数（表示"中间有缝"），
+    # 面积不能为负，所以用 max(0, ·) 截断 —— 不做这步会让负×负变正，
+    # 把"完全不相交"算成 IoU=1.0（本任务最经典的 bug）
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih                       # 交集面积
+
+    # 两个框各自的面积（同样是"右下 − 左上"）
     area_a = (b1[2] - b1[0]) * (b1[3] - b1[1])
     area_b = (b2[2] - b2[0]) * (b2[3] - b2[1])
+
+    # 并集 = A + B − 交集（重叠部分被数了两次，减掉一次）
     union = area_a + area_b - inter
-    if union <= 0:
+    if union <= 0:                        # 防零除：两个退化框（零面积）时并集可能为 0
         return 0.0
     return inter / union
 
@@ -512,10 +533,13 @@ def iou_matrix(boxes_a, boxes_b):
     #   提示：out = [[0.0] * len(boxes_b) for _ in range(len(boxes_a))]
     #        然后 for i, a in enumerate(boxes_a): for j, b in enumerate(boxes_b): out[i][j] = box_iou(a, b)
     #   期望：iou_matrix([[0,0,10,10]], [[0,0,10,10], [5,5,15,15]]) 形状 [1][2] = [[1.0, 0.1429]]
+    # ---- 空2：把 N×M 对全部比一遍 ----
+    # 外层 list 的长度 = A 的个数（= 行数），内层长度 = B 的个数（= 列数）
+    # 所以返回的东西形状是 [N][M]：out[i][j] 就是 a[i] 对 b[j] 的 IoU
     out = [[0.0] * len(boxes_b) for _ in range(len(boxes_a))]
-    for i, a in enumerate(boxes_a):
-        for j, b in enumerate(boxes_b):
-            out[i][j] = box_iou(a, b)
+    for i, a in enumerate(boxes_a):        # i 走行
+        for j, b in enumerate(boxes_b):    # j 走列
+            out[i][j] = box_iou(a, b)      # 复用单框版，别重复写公式
     return out
 
 
@@ -585,9 +609,14 @@ def task2(ann):
     #        s  → 1.0 / 0.81 / 0.64 / 0.25
     #   记结论：dx=40（平移 20% 边长）IoU 还有 0.667；边长缩到 0.8 倍 IoU 就只剩 0.64。
     #            —— IoU 对"面积差"比对"位置差"更敏感，因为面积是平方关系。
+    # ---- 空3：让框"挪一挪"和"缩一缩"，看 IoU 怎么掉 ----
     base = [100, 100, 300, 300]  # 200×200 的参照框
+    # 平移：x 方向整体右移 dx，宽高不变（y 不动）→ 只有位置偏，面积一样
     shift = {dx: round(box_iou(base, [100 + dx, 100, 300 + dx, 300]), 4)
              for dx in (0, 10, 20, 40, 60, 100)}
+    # 缩放：以中心 (200,200) 为心，边长变成原来的 s 倍
+    # 左上 = 中心 − 半边长 = 200 − 100s；右下 = 中心 + 半边长 = 200 + 100s
+    # 因为同心小框整个落在大框里，交集 = 小框、并集 = 大框 → IoU 恒等于 s²
     scale = {s: round(box_iou(base, [200 - 100 * s, 200 - 100 * s,
                                      200 + 100 * s, 200 + 100 * s]), 4)
              for s in (1.0, 0.9, 0.8, 0.5)}
@@ -618,14 +647,21 @@ def nms(boxes, scores, iou_thresh):
     #        return keep
     #   注意：是 "v <= thresh 留下"（阈值上取 ≤），不是 < 也不是 >
     #   期望：见 task3 的合成样例（0.9 → [0,1,2,3]；0.7 → [0,2,3]；0.5 → [0,3]；0.3 → [0,3]）
+    # ---- 空4：NMS 六行骨架 ----
+    # 第 1 步：把"下标"按分数从高到低排好（排下标而不是排分数，
+    #           是因为后面要用 boxes[i] 取框，必须保住"顺序 + 身份"的对应）
     idx = sorted(range(len(scores)), key=lambda i: -scores[i])
+
     keep = []
-    while idx:
-        i = idx[0]
-        keep.append(i)
-        if len(idx) == 1:
+    while idx:                              # 只要还有候选框就继续
+        i = idx[0]                          # 当前队列里分数最高的那个 → 本轮"擂主"
+        keep.append(i)                      # 擂主直接保留，不参加检查
+        if len(idx) == 1:                   # 只剩它自己了，没得砍
             break
+        # 第 3 步：擂主 vs 剩下的每一个，形状 [1][K]，取 [0] 拉平成长度 K 的列表
+        # 注意 boxes[j] 必须按 idx[1:] 的原顺序取，才能和下面的 zip 对齐
         ious = iou_matrix([boxes[i]], [boxes[j] for j in idx[1:]])[0]
+        # 只留下"IoU ≤ 阈值"的（> 阈值的都是擂主的重复框，扔掉）
         idx = [j for j, v in zip(idx[1:], ious) if v <= iou_thresh]
     return keep
 
@@ -644,6 +680,7 @@ def task3():
     #        0.5 → [0, 3]      （0 砍掉 1、2；两个都 > 0.5）
     #        0.3 → [0, 3]      （跟 0.5 一样 —— 阈值再低也没得砍了）
     #   一句话：阈值越低，砍得越狠；阈值越高，越容易留下一堆重复框。
+    # 空5：对 4 个阈值各跑一次（这四行已给好，看清"阈值越低砍得越狠"）
     for t in (0.9, 0.7, 0.5, 0.3):
         print(f"  thresh={t}: keep={nms(boxes, scores, t)}")
 
@@ -666,12 +703,18 @@ def nms_per_class(boxes, scores, labels, iou_thresh):
     #        return sorted(keep)
     #   期望：对 001825 那对框（cat 0.80 / dog 0.90），thresh=0.5 时
     #        类无关 NMS 只剩 [1]（dog）；按类 NMS 两个都留 [0, 1]
+    # ---- 空6：按类别分堆，每堆各跑一次 NMS ----
     keep = []
-    for c in set(labels):
+    for c in set(labels):                  # set 去重 → 只遍历"出现过的类别"
+        # 第一次映射：全局下标 → 该类下标。例：labels=[0,1,0,0] 时 c=0 → [0,2,3]
         idx_c = [i for i, l in enumerate(labels) if l == c]
-        sub_keep = nms([boxes[i] for i in idx_c], [scores[i] for i in idx_c], iou_thresh)
+        # 把该类那几个框"拎出来"组成子列表，对子列表做单类 NMS
+        # 注意：不能写 boxes[idx_c]（纯 list 不支持花式索引，会 TypeError）
+        sub_keep = nms([boxes[i] for i in idx_c],
+                       [scores[i] for i in idx_c], iou_thresh)
+        # 第二次映射：子列表里的第 k 个 → 全局 idx_c[k]。这步省了就会把别的类的框留下
         keep += [idx_c[k] for k in sub_keep]
-    return sorted(keep)
+    return sorted(keep)                    # 排序后与 boxes 顺序对齐，方便对照
 
 
 def task4(ann):
@@ -754,22 +797,24 @@ def match_predictions(preds, ann, nms_thresh, class_aware=True, iou_thr=0.5):
     #            tp_flags.append(...)
     #        return tp_flags
     #   期望（nms_thresh=0.5, class_aware=True）：len(tp_flags) = 1224，TP 和 = 925
-    matched = set()
+    # ---- 空7：按分数从高到低，逐个预测框去"认领"GT ----
+    matched = set()                        # 记 (图号, 该图第几个GT)，一个 GT 只能被认领一次
     tp_flags = []
-    for p in kept:
-        a = ann[p["img"]]
-        best_i, best_v = -1, 0.0
+    for p in kept:                         # kept 已按分数降序排好
+        a = ann[p["img"]]                  # 这个预测框所属图片的真值信息
+        best_i, best_v = -1, 0.0           # 在所有候选 GT 里找 IoU 最大的那个
         for gi, (gb, gl) in enumerate(zip(a["boxes"], a["labels"])):
+            # 两条过滤：类别必须一致；这个 GT 不能已经被更高分的框认领过
             if gl != p["label"] or (p["img"], gi) in matched:
                 continue
             v = box_iou(p["box"], gb)
             if v > best_v:
                 best_v, best_i = v, gi
-        if best_v >= iou_thr:
+        if best_v >= iou_thr:              # IoU 达标 → 真的框住了这个 GT
             tp_flags.append(1)
-            matched.add((p["img"], best_i))
+            matched.add((p["img"], best_i))  # 标记已认领，后来的框不许再抢
         else:
-            tp_flags.append(0)
+            tp_flags.append(0)             # 没框住任何 GT（或都被抢光了）→ FP
     return tp_flags
 
 
@@ -789,17 +834,21 @@ def compute_ap(tp_flags, n_gt):
     #        return sum((mrec[i+1]-mrec[i]) * mpre[i+1] for i in range(len(mrec)-1))
     #   期望：nms=0.5、类内 NMS 时 AP = 0.9978（模拟数据很干净，别指望它像真检测器）
     #        换个 nms=0.3 会掉到 0.9838 —— 为什么掉，看 task5 的 tp/recall 列
+    # ---- 空8：PR 曲线 + 全点插值面积 ----
     prec, rec = [], []
     c_tp = c_fp = 0
-    for f in tp_flags:
-        c_tp += f
+    for f in tp_flags:                     # 按分数从高到低，一个个"报出去"
+        c_tp += f                          # f=1 是 TP，f=0 是 FP
         c_fp += 1 - f
-        prec.append(c_tp / (c_tp + c_fp))
-        rec.append(c_tp / n_gt)
+        prec.append(c_tp / (c_tp + c_fp))  # 精确率：报出的框里对的比例
+        rec.append(c_tp / n_gt)            # 召回率：GT 里被找回来的比例
+    # 首尾补点：起点 (recall=0, prec=0)，终点 (recall=1, prec=0)
     mrec = [0.0] + rec + [1.0]
     mpre = [0.0] + prec + [0.0]
+    # 包络：从右往左取后缀最大值 → precision 随 recall 单调不增（VOC 2010 后的口径）
     for i in range(len(mpre) - 2, -1, -1):
         mpre[i] = max(mpre[i], mpre[i + 1])
+    # 面积：每段 recall 增量 × 该段的 precision 高度
     return sum((mrec[i + 1] - mrec[i]) * mpre[i + 1] for i in range(len(mrec) - 1))
 
 
@@ -853,12 +902,29 @@ def task6():
     #   ④ NMS 阈值怎么选（0.3 → 0.9978 掉在哪；0.5 是业界默认；配合 IoU 阈值 0.5）
     #   ⑤ IoU 与 AP 的关系（TP 判定靠 IoU；AP 是 PR 曲线面积；IoU 阈值 0.7 时 AP 掉到 0.8716）
     #
-    # 1.
-    # 2.
-    # 3.
-    # 4.
-    # 5.
-    print("  （空9 写完五条结论后，把上面的 1.~5. 补全）")
+    # ---- 空9：五条结论（能背出来才算过） ----
+    # ① IoU 是什么：IoU = 交集 ÷ 并集，衡量"两个框重合多少"。
+    #    交集左上取 max、右下取 min，宽高必须 max(0, ·) 截断（否则负×负=正，
+    #    不相交会被算成 1.0）；并集 = A + B − 交集，为 0 要防零除。
+    #    它是检测里唯一通用的尺子：NMS 去重、判 TP、算 AP、训练时分配正样本，全用它。
+    #
+    # ② 手写 NMS 的六行骨架：按分数降序排下标 → 取 idx[0] 当擂主收进 keep →
+    #    算擂主与剩下的 IoU → 把 > 阈值的全删 → 循环到空。O(N²)。
+    #    合成样例：阈值 0.9→[0,1,2,3]｜0.7→[0,2,3]｜0.5→[0,3]｜0.3→[0,3]。
+    #
+    # ③ 为什么必须按类 NMS：001825 里 cat[1,39,403,300] 被 dog[1,3,500,372] 整个包住，
+    #    IoU = 104922/184131 = 0.5698 > 0.5；类无关 NMS 会把低分的 cat 当重复框砍掉
+    #    （只剩 [1]），按类 NMS 两个都留 [0,1]。IoU 只量几何重叠，分不清"重复检测"
+    #    和"两个实例一前一后"。
+    #
+    # ④ 阈值怎么选：NMS 阈值 0.5 是默认；压到 0.3 会误杀同图多实例
+    #    （927 GT 上 AP 0.9978→0.9838，TP 925→912）；放到 0.7 几乎不砍，
+    #    真检测器会漏出成堆重复框。
+    #
+    # ⑤ IoU 与 AP 的关系：匹配 IoU 阈值决定"算不算检对"，AP 是 PR 曲线包络面积；
+    #    阈值 0.5→0.7 时，同一批 6% 抖动的预测 AP 从 0.9978 掉到 0.8716。
+    #    注意 NMS 阈值和匹配 IoU 阈值是两个独立参数，别混。
+    print("  五条结论已写在源码注释里（①②③④⑤），能不看讲义复述一遍才算过")
 
 
 def main():
