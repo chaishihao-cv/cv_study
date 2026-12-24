@@ -198,14 +198,19 @@ IoU(cat, dog) = 104922 / 184131 = 0.5698
 
 ```text
 keep = []
-for c in set(labels):                                  # 逐个类别
-    idx_c = [i for i, l in enumerate(labels) if l == c]
-    sub_keep = nms(boxes[idx_c], scores[idx_c], thresh)
-    keep += [idx_c[k] for k in sub_keep]               # 把子集下标映射回全局下标
-return sorted(keep)
+for c in set(labels):                                   # 逐个类别（set 去重；遍历顺序不定，末尾 sorted 兜住）
+    idx_c = [i for i, l in enumerate(labels) if l == c]  # 该类的"全局下标"，如 [0, 2, 3]
+    sub_keep = nms([boxes[i] for i in idx_c],            # 把该类那几个框"拎出来"组子列表
+                   [scores[i] for i in idx_c], thresh)   # 对子列表做单类 NMS
+    keep += [idx_c[k] for k in sub_keep]                 # 子集下标 → 全局下标（这步不能省）
+return sorted(keep)                                     # 排序后与 boxes 顺序对齐
 ```
 
-关键就是**两次下标映射**：全局下标 → 该类下标 → 做 NMS → 映射回全局下标。漏了映射回来，返回的就成了"该类的第几个框"，不是原 boxes 的下标。
+**关键就是"两次下标映射"**：全局下标 → 该类下标 → 做 NMS → 映射回全局下标。漏了映射回来，返回的就成了"该类的第几个框"，不是原 boxes 的下标——不报错，但结果全错。
+
+> **坑（Windows 上必踩）**：不能写 `boxes[idx_c]`。`boxes` 是 Python list，用 list 当下标会直接
+> `TypeError: list indices must be integers or slices, not list`。`boxes[idx_c]` 那种花式索引只有
+> NumPy / PyTorch 的 ndarray / tensor 支持，纯 list 必须用列表推导 `[boxes[i] for i in idx_c]`。
 
 实测在模拟预测上：类无关 NMS @0.5 的 TP 是 924，按类是 925 —— 只差 1 个（就是 001825 那对）。模拟里 GT 抖得小、只有 10 张同框图，所以差异被压小；真实检测器的框更松、猫狗同框更常见，差异会放大。
 
