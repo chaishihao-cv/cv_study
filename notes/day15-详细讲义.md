@@ -3,7 +3,7 @@
 > 剧本第 92 行：「day15 | YOLOv1 结构 | `day15_yolov1_structure.py` | 能画出 YOLOv1 的输入→输出网格」
 > 上一关（第 91 行）：「day14 的 IoU / NMS 是检测岗面试必问，要能手写，不能只理解。」——day14 你已经能手写了，今天开始搭检测器本体。
 > 数据：`D:\YOLO\VOC` 全量 **5011 张图 / 15662 个框 / 20 类**（只用标注，不读像素）
-> 脚本：`stage3_pytorch/day15_yolov1_structure.py`（8 个空）　｜　全脚本跑完 **4.05 秒**
+> 脚本：`stage4_cv_task/day15_yolov1_structure.py`（8 个空）　｜　全脚本跑完 **4.05 秒**
 > 实测数字来源：`notes/day15_run_log.txt`、`notes/day15_prep_result.json`
 > 配图：`day15_input_grid.png`（输入→网格）、`day15_cell30.png`（一格 30 个数）、`day15_arch_params.png`（结构与参数）、`day15_loss_weight.png`（损失与权重）
 
@@ -575,7 +575,7 @@ day16+ YOLOv3/v5/v8 → anchor、多尺度、C2f、DFL 逐条解决今天的硬�
 
 ## 附录 A：完整代码（8 个空已填，逐段带注释）
 
-> 与 `notes/day15_完整代码.py`、`stage3_pytorch/day15_yolov1_structure.py`（填完后）逐字一致。
+> 与 `notes/day15_完整代码.py`、`stage4_cv_task/day15_yolov1_structure.py`（填完后）逐字一致。
 > 建议：先看正文理解，再对照这份代码；不要一上来就抄。
 
 ```python

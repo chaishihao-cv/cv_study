@@ -1,6 +1,6 @@
 # day14_run_log · IoU / NMS
 # python: D:\Anaconda\anaconda3\python.exe (3.12.4)  |  纯 python，不用 torch
-# 运行: python stage3_pytorch/day14_iou_nms.py
+# 运行: python stage4_cv_task/day14_iou_nms.py
 # 说明: 43.9s 那次是把输出 Tee 到终端的开销；Measure-Command 纯净计时 4.42s
 
 --- 任务 1: 手算 IoU + 两套实现 ---

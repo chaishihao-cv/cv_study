@@ -1,6 +1,6 @@
 # day14 · IoU / NMS（检测器的「裁判尺」和「去重员」）
 
-> 日期：2026-12-24　｜　脚本：`stage3_pytorch/day14_iou_nms.py`（9 个编号，8 个空全部填完，空5 已给）
+> 日期：2026-12-24　｜　脚本：`stage4_cv_task/day14_iou_nms.py`（9 个编号，8 个空全部填完，空5 已给）
 > 数据：`D:\YOLO\VOC`（含 cat/dog 框的 764 张图 / **927 个框**：cat 389 / dog 538）
 > 环境：纯 Python 3.12.4，**不用 torch**（面试要你手写的就是这段纯逻辑）
 > 本次运行日志：`notes/day14_run_log.txt`（全脚本 **4.4 s**，其中 3.3 s 花在解析 5011 个 xml，day9 量过）
