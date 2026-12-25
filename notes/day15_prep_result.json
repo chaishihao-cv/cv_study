@@ -1,0 +1,266 @@
+{
+  "data": {
+    "images": 5011,
+    "boxes": 15662,
+    "classes": 20,
+    "class_names": [
+      "aeroplane",
+      "bicycle",
+      "bird",
+      "boat",
+      "bottle",
+      "bus",
+      "car",
+      "cat",
+      "chair",
+      "cow",
+      "diningtable",
+      "dog",
+      "horse",
+      "motorbike",
+      "person",
+      "pottedplant",
+      "sheep",
+      "sofa",
+      "train",
+      "tvmonitor"
+    ],
+    "boxes_per_image": 3.13,
+    "empty_images": 0
+  },
+  "grid": {
+    "cells_used": 13844,
+    "cells_per_image_avg": 2.76,
+    "multi_obj_cells": 1454,
+    "multi_obj_ratio": 0.105,
+    "conflict_cells": 493,
+    "conflict_ratio": 0.0356,
+    "conflict_cases": [
+      {
+        "img": "000021",
+        "cell(row,col)": [
+          4,
+          1
+        ],
+        "objs": [
+          [
+            "dog",
+            0.272,
+            0.623
+          ],
+          [
+            "person",
+            0.228,
+            0.6
+          ]
+        ]
+      },
+      {
+        "img": "000030",
+        "cell(row,col)": [
+          4,
+          1
+        ],
+        "objs": [
+          [
+            "bicycle",
+            0.216,
+            0.659
+          ],
+          [
+            "person",
+            0.201,
+            0.603
+          ]
+        ]
+      },
+      {
+        "img": "000044",
+        "cell(row,col)": [
+          3,
+          2
+        ],
+        "objs": [
+          [
+            "chair",
+            0.371,
+            0.497
+          ],
+          [
+            "cat",
+            0.411,
+            0.471
+          ]
+        ]
+      },
+      {
+        "img": "000050",
+        "cell(row,col)": [
+          2,
+          4
+        ],
+        "objs": [
+          [
+            "chair",
+            0.587,
+            0.399
+          ],
+          [
+            "person",
+            0.692,
+            0.403
+          ]
+        ]
+      },
+      {
+        "img": "000063",
+        "cell(row,col)": [
+          3,
+          3
+        ],
+        "objs": [
+          [
+            "dog",
+            0.502,
+            0.52
+          ],
+          [
+            "chair",
+            0.503,
+            0.501
+          ]
+        ]
+      },
+      {
+        "img": "000081",
+        "cell(row,col)": [
+          5,
+          1
+        ],
+        "objs": [
+          [
+            "sofa",
+            0.228,
+            0.733
+          ],
+          [
+            "person",
+            0.231,
+            0.743
+          ]
+        ]
+      }
+    ]
+  },
+  "size": {
+    "short_side_min": 4.0,
+    "short_side_median": 82.0,
+    "short_side_max": 475.0,
+    "ratio_lt_32": 0.1903,
+    "ratio_lt_64": 0.4138,
+    "ratio_lt_96": 0.5564
+  },
+  "loss": {
+    "sample_img": "000030",
+    "n_targets": 3,
+    "n_pos_cells": 2,
+    "n_neg_cells": 47,
+    "coord": 0.066,
+    "conf_obj": 0.08,
+    "conf_noobj": 0.47,
+    "cls": 0.56,
+    "total": 1.176,
+    "share": {
+      "coord": 0.056,
+      "conf_obj": 0.068,
+      "conf_noobj": 0.4,
+      "cls": 0.476
+    },
+    "no_lam_noobj": 1.646
+  },
+  "lambda": {
+    "lam_coord=1.0": 1.1232,
+    "lam_coord=2.0": 1.1364,
+    "lam_coord=5.0": 1.176,
+    "lam_coord=10.0": 1.242,
+    "lam_noobj=0.1": 0.8,
+    "lam_noobj=0.5": 1.176,
+    "lam_noobj=1.0": 1.646
+  },
+  "sqrt": {
+    "small_box_w0.2_dw0.05": 0.00279,
+    "large_box_w0.8_dw0.05": 0.00076,
+    "linear_small": 0.0025,
+    "linear_large": 0.0025,
+    "ratio": 3.68
+  },
+  "model": {
+    "conv_layers": 20,
+    "conv_out_shape": [
+      1024,
+      7,
+      7
+    ],
+    "conv_params": 53600064,
+    "fc_params": 228328894,
+    "total_params": 281928958,
+    "fc_share": 0.8099,
+    "flops_g": 27.89,
+    "fc_detail": [
+      [
+        50176,
+        4096
+      ],
+      [
+        4096,
+        4096
+      ],
+      [
+        4096,
+        1470
+      ]
+    ]
+  },
+  "decode_demo": [
+    {
+      "cell": [
+        2,
+        3
+      ],
+      "vec": [
+        0.5,
+        0.5,
+        0.2,
+        0.3,
+        0.9
+      ],
+      "out(cx,cy,w,h,conf)": [
+        0.5,
+        0.3571,
+        0.2,
+        0.3,
+        0.9
+      ]
+    },
+    {
+      "cell": [
+        2,
+        4
+      ],
+      "vec": [
+        0.1,
+        0.6,
+        0.25,
+        0.35,
+        0.8
+      ],
+      "out(cx,cy,w,h,conf)": [
+        0.5857,
+        0.3714,
+        0.25,
+        0.35,
+        0.8
+      ]
+    }
+  ]
+}
