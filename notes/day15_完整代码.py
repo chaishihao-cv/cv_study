@@ -318,7 +318,7 @@ def yolov1_loss(pred, gt, lam_coord=LAMBDA_COORD, lam_noobj=LAMBDA_NOOBJ, s=S, c
       conf_noobj 只对"没目标"的格子算，而且**两个框都要算**（vec[4] 和 vec[9]）；
       最后各自乘上 lambda 再相加。
     期望（图 000030 + 构造预测）：
-      coord≈0.066、conf_obj≈0.080、conf_noobj≈0.470、cls≈0.560、total≈1.176
+      coord≈0.066、conf_obj≈0.080、conf_noobj≈0.470、cls≈0.275、total≈0.891
 
     """
     # 五项里的前四项先累加，total 最后算
