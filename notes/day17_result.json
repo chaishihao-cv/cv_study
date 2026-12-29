@@ -1,0 +1,147 @@
+{
+  "task0": {
+    "n_xml": 5011,
+    "n_box": 15662,
+    "empty_obj": 0,
+    "oor_pixel": 0
+  },
+  "task1": {
+    "W": 500,
+    "H": 375,
+    "n": 5,
+    "objs": [
+      [
+        "chair",
+        263.0,
+        211.0,
+        324.0,
+        339.0
+      ],
+      [
+        "chair",
+        165.0,
+        264.0,
+        253.0,
+        372.0
+      ],
+      [
+        "chair",
+        5.0,
+        244.0,
+        67.0,
+        374.0
+      ],
+      [
+        "chair",
+        241.0,
+        194.0,
+        295.0,
+        299.0
+      ],
+      [
+        "chair",
+        277.0,
+        186.0,
+        312.0,
+        220.0
+      ]
+    ]
+  },
+  "task2": {
+    "line": "8 0.587000 0.733333 0.122000 0.341333"
+  },
+  "task3": {
+    "n_rows": 5,
+    "first": "8 0.587000 0.733333 0.122000 0.341333"
+  },
+  "task4": {
+    "n_train": 4001,
+    "n_val": 1010,
+    "md_strat": 0.0102,
+    "md_rand": 0.0343,
+    "few_cls": [
+      "bus",
+      "diningtable",
+      "aeroplane",
+      "tvmonitor",
+      "sheep",
+      "train",
+      "cow",
+      "horse",
+      "sofa",
+      "cat",
+      "boat",
+      "motorbike"
+    ]
+  },
+  "task5": {
+    "yaml_path": "D:\\cv_study\\notes\\..\\notes\\day17_data_demo.yaml",
+    "nc": 20
+  },
+  "task6": {
+    "cls_cnt": {
+      "aeroplane": 331,
+      "bicycle": 418,
+      "bird": 599,
+      "boat": 398,
+      "bottle": 634,
+      "bus": 272,
+      "car": 1644,
+      "cat": 389,
+      "chair": 1432,
+      "cow": 356,
+      "diningtable": 310,
+      "dog": 538,
+      "horse": 406,
+      "motorbike": 390,
+      "person": 5447,
+      "pottedplant": 625,
+      "sheep": 353,
+      "sofa": 425,
+      "train": 328,
+      "tvmonitor": 367
+    },
+    "n_box": 15662,
+    "imbalance": 20.03,
+    "most": [
+      "person",
+      5447
+    ],
+    "least": [
+      "bus",
+      272
+    ],
+    "nbox_min": 1,
+    "nbox_median": 2,
+    "nbox_max": 42,
+    "nbox_mean": 3.126,
+    "n_single": 1865,
+    "small_pct": 0.112,
+    "mid_pct": 0.345,
+    "large_pct": 0.543,
+    "long_ar_pct": 0.011,
+    "n_long_ar": 173
+  },
+  "task7": {
+    "n_img": 6,
+    "n_txt": 7,
+    "empty_txt": 1,
+    "bad_format": 1,
+    "bad_cls": 1,
+    "bad_range": 1,
+    "bad_degenerate": 1,
+    "img_without_txt": [],
+    "txt_without_img": [
+      "orphan"
+    ]
+  },
+  "task8": {
+    "n_train": 4001,
+    "n_val": 1010,
+    "seconds": 67.59,
+    "link_ok": 5011,
+    "link_fail": 0,
+    "link_mode": "hardlink"
+  },
+  "total_seconds": 71.37
+}
